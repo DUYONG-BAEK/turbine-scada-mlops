@@ -1,0 +1,17 @@
+# PostgreSQL (RDS 대체). 2단계 MLflow 백엔드, 5단계 예측 결과 저장
+# 18부터는 이미지의 데이터 경로가 바뀌므로 17로 고정
+[Unit]
+Description=PostgreSQL (RDS 대체)
+
+[Container]
+Image=docker.io/library/postgres:17
+ContainerName=postgres
+Network=host
+EnvironmentFile=/etc/mlops/postgres.env
+Volume=/srv/mlops/postgres:/var/lib/postgresql/data:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

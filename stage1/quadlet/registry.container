@@ -1,0 +1,16 @@
+# 로컬 컨테이너 레지스트리 (ECR 대체). podman push / k3s containerd pull 모두 localhost:5000
+[Unit]
+Description=Local container registry (ECR 대체)
+
+[Container]
+Image=docker.io/library/registry:2
+ContainerName=registry
+Network=host
+Environment=REGISTRY_HTTP_ADDR=0.0.0.0:5000
+Volume=/srv/mlops/registry:/var/lib/registry:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

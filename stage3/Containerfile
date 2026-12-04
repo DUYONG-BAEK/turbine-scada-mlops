@@ -1,0 +1,22 @@
+# 3단계 이미지: 전처리·학습·평가·추론 (python -m windfc <명령>)
+# 0단계 개발 컨테이너(python:3.13.9, Debian 13 trixie)와 같은 Python·OS 계열
+FROM python:3.13.9-slim-trixie
+
+# LightGBM 리눅스 휠은 OpenMP 런타임(libgomp)을 시스템에서 찾는다. slim 이미지에는 없음
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgomp1 \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt /opt/requirements.txt
+RUN pip install --no-cache-dir -r /opt/requirements.txt \
+ && pip check \
+ && pip freeze > /opt/pip-freeze.txt
+
+COPY windfc /opt/windfc/windfc
+ENV PYTHONPATH=/opt/windfc \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# 입력·출력은 /work에 마운트한다. 경로 기본값이 0단계와 같은 상대 경로(archive/, reports/)
+WORKDIR /work
+ENTRYPOINT ["python", "-m", "windfc"]

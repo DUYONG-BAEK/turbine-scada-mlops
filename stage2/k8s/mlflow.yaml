@@ -1,0 +1,76 @@
+# @IMAGE@ 는 install.sh가 채운다.
+# Secret mlflow-db(uri), mlflow-s3(AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY)도 install.sh가 만든다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow
+  namespace: mlflow
+  labels: {app: mlflow}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # 버전 업그레이드 시 구·신 서버가 같은 DB를 동시에 쓰지 않게
+  selector:
+    matchLabels: {app: mlflow}
+  template:
+    metadata:
+      labels: {app: mlflow}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: mlflow
+          image: "@IMAGE@"
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          # --artifacts-destination: 서버가 S3를 대신 읽고 쓴다(프록시). 학습·서빙 파드는 S3 자격증명 없이
+          #   MLFLOW_TRACKING_URI만 있으면 된다.
+          # --allowed-hosts: MLflow 3.5+ Host 헤더 검사. 기본값(localhost, 사설 IP)에는 서비스 DNS 이름이 없다.
+          #   /health 는 검사에서 빠지므로 kubelet 프로브는 영향 없음.
+          args:
+            - >-
+              exec mlflow server
+              --host 0.0.0.0 --port 5000 --workers 2
+              --backend-store-uri "$DB_URI"
+              --artifacts-destination s3://mlflow/artifacts
+              --allowed-hosts "mlflow.mlflow.svc.cluster.local:*,mlflow.mlflow.svc:*,mlflow.mlflow:*,mlflow:*,localhost:*,127.0.0.1:*"
+          env:
+            - name: DB_URI
+              valueFrom:
+                secretKeyRef: {name: mlflow-db, key: uri}
+            - {name: MLFLOW_S3_ENDPOINT_URL, value: "http://s3.infra.svc.cluster.local:8333"}
+            - {name: AWS_DEFAULT_REGION, value: us-east-1}
+            - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+            - {name: AWS_RESPONSE_CHECKSUM_VALIDATION, value: when_required}
+            # 서버 job 기능(GenAI 평가 등)은 쓰지 않는다. 켜져 있으면 job마다 Huey consumer 프로세스가 떠서 2Gi를 넘김(OOMKilled)
+            - {name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false"}
+          envFrom:
+            - secretRef: {name: mlflow-s3}
+          ports:
+            - {name: http, containerPort: 5000}
+          startupProbe:          # 첫 실행 때 DB 테이블 생성으로 오래 걸릴 수 있음
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow
+  namespace: mlflow
+spec:
+  selector: {app: mlflow}
+  ports:
+    - {name: http, port: 5000, targetPort: http}

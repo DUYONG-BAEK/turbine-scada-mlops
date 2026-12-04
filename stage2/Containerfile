@@ -1,0 +1,10 @@
+# MLflow 서버 이미지. 공식 이미지(ghcr.io/mlflow/mlflow)에는 psycopg2·boto3가 없어서 직접 만든다.
+FROM docker.io/library/python:3.12-slim
+
+ARG MLFLOW_VERSION
+RUN pip install --no-cache-dir "mlflow==${MLFLOW_VERSION}" psycopg2-binary boto3 \
+ && pip freeze > /opt/pip-freeze.txt \
+ && useradd -u 10001 -m mlflow
+
+USER 10001
+EXPOSE 5000

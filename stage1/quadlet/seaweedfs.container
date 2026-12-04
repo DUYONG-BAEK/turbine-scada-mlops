@@ -1,0 +1,19 @@
+# SeaweedFS S3 게이트웨이 (S3 대체). 클라이언트는 S3 API(8333)만 사용
+# 이미지 entrypoint가 -dir=/data 등 기본값을 붙이고 seaweed 사용자로 전환함 → s3.json은 644여야 읽힘
+# -ip=127.0.0.1: 내부 master·volume 주소는 루프백, -ip.bind=0.0.0.0: 파드가 호스트 IP로 8333에 접속 가능
+[Unit]
+Description=SeaweedFS S3 (S3 대체)
+
+[Container]
+Image=docker.io/chrislusf/seaweedfs:4.52
+ContainerName=seaweedfs
+Network=host
+Volume=/srv/mlops/seaweedfs/data:/data:Z
+Volume=/srv/mlops/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro,Z
+Exec=server -ip=127.0.0.1 -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

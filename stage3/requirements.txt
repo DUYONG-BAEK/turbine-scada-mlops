@@ -1,0 +1,8 @@
+# 0단계 개발 컨테이너(python:3.13.9)의 pip freeze에서 실행에 필요한 것만 같은 버전으로 고정
+numpy==2.5.5
+pandas==3.1.1
+lightgbm==4.7.0
+scipy==1.18.1
+python-dateutil==4.0.0
+six==1.17.0
+tzdata==2026.6

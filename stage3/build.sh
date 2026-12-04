@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# 3단계 이미지 빌드 → 로컬 레지스트리 푸시. 호스트에서 root로 실행.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+IMAGE=${IMAGE:-localhost:5000/windfc:0.2.0}
+
+podman build -t "$IMAGE" -f Containerfile .
+podman push "$IMAGE"
+echo "== 이미지 안 패키지 (/opt/pip-freeze.txt) =="
+podman run --rm --entrypoint cat "$IMAGE" /opt/pip-freeze.txt
+echo "빌드·푸시 완료: $IMAGE"

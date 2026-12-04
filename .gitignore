@@ -1,0 +1,23 @@
+# 데이터 (호스트 폴더와 SeaweedFS에만 둔다)
+archive/
+reports/
+ref/
+*.csv
+*.parquet
+*.png
+
+# 자격증명
+*.env
+s3.json
+kubeconfig
+*.pem
+*.key
+
+# 작업 노트북
+*.ipynb
+.ipynb_checkpoints/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
