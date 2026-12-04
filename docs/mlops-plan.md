@@ -385,7 +385,7 @@
 - **학습 최소 3개월**: `common.enough_history`(SCADA가 처음 있는 달부터 until 전까지 3개월 이상). `evaluate`는 `range(4, 13)`으로 고정돼 있어 함수를 공유하지는 않지만 2018년 데이터에서는 같은 판정이다
 - **검증 규칙** (`ingest.py`): 구조 오류 = SCADA 5컬럼·시각 형식·그날 날짜·10분 격자·중복 시각·값 범위(출력 -100~4,000kW, 풍속 0~50m/s, 이론 출력 0~4,000kW, 풍향 0~360°), GFS 필수 컬럼·그날 12 UTC 회차·lead 12~36(9스텝)·valid_time = init + lead, ERA5 필수 컬럼·그날 정시·중복, manifest 행 수 = 파일 행 수. 기록만 = SCADA 누락 스텝, 컬럼별 NaN 수
 - **MLflow**: 실험 `windfc`, 등록 모델 `windfc-lgbm`(lightgbm flavor), 버전 태그 `until`, run 태그 `windfc_version`·`table_sha256`·학습 행 수·기간. 평가 지표는 직전 버전 run에 `eval_<방법>_<지표>`(예: `eval_lgbm_nmae_all`)와 `eval_month` 태그, 예측 CSV는 `eval/` 아티팩트
-- **패키지**: `mlflow-skinny==3.18.0`(서버와 같은 버전), `boto3`. boto3는 첫 빌드 후 `/opt/pip-freeze.txt`의 버전으로 고정한다. 기존 7개 고정 버전과 충돌하면 빌드가 실패한다 (python-dateutil 4.0.0과 botocore의 버전 범위가 맞는지는 빌드해 봐야 안다)
+- **패키지**: `mlflow-skinny==3.18.0`(서버와 같은 버전), `boto3==1.44.18`. **python-dateutil을 4.0.0 → 2.9.0.post0으로 내렸다**: botocore가 dateutil <3.0.0만 허용해서 첫 빌드 때 pip이 boto3 버전을 끝없이 거슬러 올라갔다(해결 불가). 0단계 개발 환경과 다른 유일한 버전이다. windfc는 SCADA 시각을 형식 지정으로, 나머지를 ISO 형식으로 읽어 dateutil 파서를 거의 쓰지 않는다. 결과가 같은지는 `stage3/verify.sh`(0.2.0 기준 결과와 바이트 비교)로 확인한다. S3 서명 코드를 직접 짜거나 S3 전용 이미지를 따로 두는 방법도 있었지만 더 무겁다
 
 **검증**
 - 로컬 테스트 (`stage3/tests/test_pipeline.py`, 가짜 데이터, 통과): 누락 날짜(하루 전체·일부)에 manifest만 가고 다음 날짜를 당겨 넣지 않음, 학습할 월말에서만 멈춤, 학습 미완료 시 적재 보류, 이어 붙인 원본·병합·테이블이 원본으로 직접 만든 것과 바이트 동일, 범위 밖 값에서 멈추고 고치면 이어감, manifest 누락 감지, `s3run` 실패 시 업로드 안 함

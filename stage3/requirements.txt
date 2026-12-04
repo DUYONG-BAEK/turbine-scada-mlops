@@ -3,10 +3,10 @@ numpy==2.5.5
 pandas==3.1.1
 lightgbm==4.7.0
 scipy==1.18.1
-python-dateutil==4.0.0
+python-dateutil==2.9.0.post0   # 0.3.0: 4.0.0에서 내림. botocore가 <3.0.0만 허용 (0단계 개발 환경과 다른 유일한 버전, 결과 동일은 verify.sh로 확인)
 six==1.17.0
 tzdata==2026.6
 
-# 0.3.0: 4단계 파이프라인 (S3 저장소, MLflow 등록). 위 7개는 그대로 두고 추가만 한다
+# 0.3.0: 4단계 파이프라인 (S3 저장소, MLflow 등록)
 mlflow-skinny==3.18.0   # MLflow 서버(2단계)와 같은 버전
-boto3                   # 첫 빌드 후 /opt/pip-freeze.txt의 버전으로 고정한다
+boto3==1.44.18          # 버전을 고정하지 않으면 pip이 의존성 충돌 때 모든 버전을 거슬러 받아 본다
