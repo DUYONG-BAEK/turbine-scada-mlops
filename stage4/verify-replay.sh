@@ -3,7 +3,7 @@
 # 호스트에서 root로 실행 (stage3/build.sh 다음).
 #  1) 공급 366틱 → 적재(학습할 월말마다 멈춤) → 월말마다 prepare → train. register 대신 state/train.json을 직접 쓴다
 #  2) 4~12월용 모델 9개의 해당 월 예측 = 정답(ref/windfc-0.2.0) expanding의 p_lgbm
-#  3) 마지막 prepare(2019-01-01)의 병합 CSV·테이블 = 0단계 결과, 이어 붙인 원본 = 원본 파일 (바이트)
+#  3) 마지막 prepare(2019-01-01)의 병합 CSV·테이블 = 0단계 결과(바이트), 이어 붙인 원본 = 원본 파일(줄 순서는 달라도 됨)
 #  4) 틱 366개 모두 manifest와 검증 기록(ok)이 있음. SCADA가 없는 날 수를 보여 준다
 # MLflow 등록(register)·직전 버전 평가(evaluate-prev)는 클러스터가 필요해서 4단계 verify.sh에서 확인한다.
 set -euo pipefail
@@ -60,7 +60,18 @@ for u in "${untils[@]}"; do
 done
 
 echo "== 3) 마지막 조립·병합·테이블 = 원본·0단계 =="
-for f in T1.csv gfs_0p25_2018_dayahead.csv weather_2018_era5.csv merged_2018_10min.csv table_3h.csv; do
+# 이어 붙인 원본: 하루치를 날짜(틱) 순서로 붙이므로 원본의 줄 순서와 다를 수 있다 (GFS는 회차 단위로 묶임).
+# 바이트가 다르면 줄을 정렬해 비교한다. 학습에 쓰이는 병합 CSV·테이블은 바이트로 비교한다
+for f in T1.csv gfs_0p25_2018_dayahead.csv weather_2018_era5.csv; do
+  if cmp -s "$RUN/archive/$f" "$SRC/archive/$f"; then
+    ok "archive/$f"
+  elif cmp -s <(sort "$RUN/archive/$f") <(sort "$SRC/archive/$f"); then
+    ok "archive/$f (줄 순서만 다름)"
+  else
+    bad "archive/$f: diff <(sort $RUN/archive/$f) <(sort $SRC/archive/$f)"
+  fi
+done
+for f in merged_2018_10min.csv table_3h.csv; do
   same "$RUN/archive/$f" "$SRC/archive/$f" "archive/$f"
 done
 
