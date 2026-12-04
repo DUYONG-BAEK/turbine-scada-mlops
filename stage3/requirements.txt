@@ -6,3 +6,7 @@ scipy==1.18.1
 python-dateutil==4.0.0
 six==1.17.0
 tzdata==2026.6
+
+# 0.3.0: 4단계 파이프라인 (S3 저장소, MLflow 등록). 위 7개는 그대로 두고 추가만 한다
+mlflow-skinny==3.18.0   # MLflow 서버(2단계)와 같은 버전
+boto3                   # 첫 빌드 후 /opt/pip-freeze.txt의 버전으로 고정한다

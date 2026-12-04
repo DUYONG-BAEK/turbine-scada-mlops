@@ -7,6 +7,14 @@
   train    모델 학습 → 모델 파일
   predict  모델 파일로 대상일 구간별 출력 예측
 
+4단계 파이프라인 (저장소 WINDFC_STORE 사용, 0.3.0)
+  feed          공급기: 원본을 틱(날짜)별로 잘라 landing/에 보냄
+  ingest        landing/ → 검증 → raw/ (미처리 날짜를 날짜 순서대로)
+  prepare       raw/를 이어 붙여 merge → table, 결과를 train/<until>/에 올림
+  register      모델을 MLflow에 등록하고 challenger alias
+  evaluate-prev 직전 버전의 지난달 성적을 기준선과 함께 MLflow에 기록
+  (train·register·evaluate-prev는 클러스터에서 python -m windfc.s3run으로 감싸 실행)
+
 경로 기본값은 0단계와 같은 상대 경로(작업 폴더 기준)다.
 """
 import argparse
@@ -47,6 +55,26 @@ def main() -> None:
     p.add_argument("--end", required=True, help="끝 대상일 (미포함)")
     p.add_argument("--out", type=Path, required=True)
 
+    p = sub.add_parser("feed")
+    p.add_argument("--days", type=int, required=True, help="보낼 틱(날짜) 수")
+
+    p = sub.add_parser("ingest")
+    p.add_argument("--stop-at-month-end", action="store_true", help="월말을 적재하면 멈춤 (한 번에 학습 하나)")
+    p.add_argument("--result", type=Path, help="결과 JSON 저장 경로 (Airflow XCom: /airflow/xcom/return.json)")
+
+    p = sub.add_parser("prepare")
+    p.add_argument("--until", required=True, help="학습 기준일. 그 전날까지의 데이터로 병합·테이블")
+
+    p = sub.add_parser("register")
+    p.add_argument("--table", type=Path, default="archive/table_3h.csv")
+    p.add_argument("--model", type=Path, required=True)
+    p.add_argument("--until", required=True)
+
+    p = sub.add_parser("evaluate-prev")
+    p.add_argument("--table", type=Path, default="archive/table_3h.csv")
+    p.add_argument("--until", required=True, help="이번 학습 기준일. 직전 버전은 한 달 전 기준")
+    p.add_argument("--out", type=Path, default="eval/preds_prev_month.csv")
+
     a = ap.parse_args()
     if a.cmd == "merge":
         merge.main(a.scada, a.era5, a.gfs, a.out)
@@ -58,6 +86,21 @@ def main() -> None:
         model.train(a.table, a.until, a.model)
     elif a.cmd == "predict":
         model.predict(a.table, a.model, a.start, a.end, a.out)
+    elif a.cmd == "feed":
+        from . import feed
+        feed.main(a.days)
+    elif a.cmd == "ingest":
+        from . import ingest
+        ingest.main(a.stop_at_month_end, a.result)
+    elif a.cmd == "prepare":
+        from . import prepare
+        prepare.main(a.until)
+    elif a.cmd == "register":
+        from . import registry
+        registry.register(a.table, a.model, a.until)
+    elif a.cmd == "evaluate-prev":
+        from . import registry
+        registry.evaluate_prev(a.table, a.until, a.out)
 
 
 if __name__ == "__main__":

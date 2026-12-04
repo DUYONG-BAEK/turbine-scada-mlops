@@ -3,6 +3,7 @@
 > 작성일: 2026-12-02 (같은 날 0단계 EDA 결과와 발전량 예측 범위 확정 반영: 4-3·6·7장)
 > 수정: 2026-12-03 SCADA 시각대 UTC 확정, 0단계 결과 고정 방법 추가 (6·7장) / 1단계 완료 (5·6장) / 2단계 완료 (5·6장)
 > 수정: 2026-12-04 3단계 완료 (5·6장), 0단계 실행 환경·프로젝트 구조 정정 (7장) / windfc 0.2.0: 비정상 판정 기준 상수화, 설비용량 3,619 → 3,600kW, 수치 갱신 (5·6·7장) / 7장 "수치 읽는 법" 추가 (NMAE 의미, 이론값 두 종류, 오차 분해, 기준선의 역할, 고정값 요약)
+> 수정: 2026-12-04 windfc 0.3.0 작성 (5장, 호스트 검증 전)
 > 수정: 2026-12-04 4단계 사전 결정: git·git-sync, 월 1회 재학습, 데이터 저장 위치와 근거, 재생 규칙, 데이터 공급(manifest), 처리 단위, 검증 실패 동작, 평가·등록 범위, 정답 비교, 설치 결정, 4단계 완료 기준 (5·6·7장)
 > 목적: GS풍력발전 ML 엔지니어(MLOps) 포지션 대비 학습 + AWS 없이 오픈소스로 MLOps 스택을 직접 조립해 보기
 > 환경: Rocky Linux 9 / 16코어 / 64GB RAM
@@ -363,6 +364,33 @@
 - Airflow 메타DB는 기존 Postgres에 전용 DB·role을 만든다 (2단계 MLflow와 같은 방식)
 - 로그는 SeaweedFS로 원격 저장한다. 작업이 끝나면 파드와 함께 로그가 지워지기 때문이다
 - windfc에 `mlflow-skinny`를 넣어 0.3.0으로 올린다. 고정한 7개 패키지 버전이 그대로인지 확인하고 3단계 `verify.sh`를 다시 실행한다
+
+### windfc 0.3.0 (2026-12-04, 작성. 호스트 검증 전)
+4단계 파이프라인 명령을 추가했다. 0.2.0의 `merge`·`table`·`evaluate`·`model`은 바꾸지 않았다.
+
+| 명령 | 하는 일 | 저장소 |
+|---|---|---|
+| `feed --days N` | 공급기. 원본을 틱별로 잘라 `landing/<날짜>/`에 보내고 manifest를 쓴다. 이어서 보낼 틱은 이미 있는 manifest로 정한다 | 직접 |
+| `ingest --stop-at-month-end --result <json>` | 미처리 날짜를 날짜 순서대로 검증 → `raw/`. 결과 JSON(`train_until` 등)은 Airflow XCom으로 넘긴다 | 직접 |
+| `prepare --until D` | `raw/`를 D 전날까지 이어 붙여 merge → table, 결과를 `train/D/`에 올림 | 직접 |
+| `train --until D --model …` | 0.2.0 그대로 | `s3run`으로 감쌈 |
+| `register --model … --until D` | MLflow 등록 + `challenger`, 끝나면 `state/train.json` | `s3run`으로 감쌈 |
+| `evaluate-prev --until D` | 직전 버전(until = D의 한 달 전)의 지난달 성적을 기준선과 함께 직전 버전 run에 기록 | `s3run`으로 감쌈 |
+
+- **저장소**: 환경변수 `WINDFC_STORE`. 기본 `s3://windfc`(엔드포인트·자격증명은 표준 `AWS_*` 환경변수), `file:///경로`는 호스트 확인·테스트용
+- **키 구조**: `source/`(원본, 공급기만 읽음), `landing/<날짜>/{scada,gfs,era5}.csv, manifest.json`, `raw/<원천>/<날짜>.csv`, `validation/<날짜>.json`, `state/ingest.json`(적재 완료 날짜), `state/train.json`(등록 완료 학습 기준일), `train/<until>/`
+- **바이트 보존**: 공급기는 원본 줄을 그대로 옮기고(하루치 = 원본 헤더 + 그날 줄), `prepare`는 헤더 하나 + 날짜순 본문으로 이어 붙인다. 원본 전체를 받으면 원본 파일과 같다
+- **월말 멈춤**: `ingest`는 학습할 월말(학습 데이터 3개월 이상)에서만 멈춘다. 1·2월 말은 멈추지 않는다. 한 번 실행에 학습이 하나만 생기므로 DAG에서 학습 순서가 보장된다
+- **학습이 실패하면**: 다음 `ingest`는 `state/train.json`을 보고 그 달 학습이 끝나지 않았으면 적재하지 않고 같은 `train_until`을 다시 돌려준다. 학습을 건너뛰고 넘어가는 일이 없다
+- **학습 최소 3개월**: `common.enough_history`(SCADA가 처음 있는 달부터 until 전까지 3개월 이상). `evaluate`는 `range(4, 13)`으로 고정돼 있어 함수를 공유하지는 않지만 2018년 데이터에서는 같은 판정이다
+- **검증 규칙** (`ingest.py`): 구조 오류 = SCADA 5컬럼·시각 형식·그날 날짜·10분 격자·중복 시각·값 범위(출력 -100~4,000kW, 풍속 0~50m/s, 이론 출력 0~4,000kW, 풍향 0~360°), GFS 필수 컬럼·그날 12 UTC 회차·lead 12~36(9스텝)·valid_time = init + lead, ERA5 필수 컬럼·그날 정시·중복, manifest 행 수 = 파일 행 수. 기록만 = SCADA 누락 스텝, 컬럼별 NaN 수
+- **MLflow**: 실험 `windfc`, 등록 모델 `windfc-lgbm`(lightgbm flavor), 버전 태그 `until`, run 태그 `windfc_version`·`table_sha256`·학습 행 수·기간. 평가 지표는 직전 버전 run에 `eval_<방법>_<지표>`(예: `eval_lgbm_nmae_all`)와 `eval_month` 태그, 예측 CSV는 `eval/` 아티팩트
+- **패키지**: `mlflow-skinny==3.18.0`(서버와 같은 버전), `boto3`. boto3는 첫 빌드 후 `/opt/pip-freeze.txt`의 버전으로 고정한다. 기존 7개 고정 버전과 충돌하면 빌드가 실패한다 (python-dateutil 4.0.0과 botocore의 버전 범위가 맞는지는 빌드해 봐야 안다)
+
+**검증**
+- 로컬 테스트 (`stage3/tests/test_pipeline.py`, 가짜 데이터, 통과): 누락 날짜(하루 전체·일부)에 manifest만 가고 다음 날짜를 당겨 넣지 않음, 학습할 월말에서만 멈춤, 학습 미완료 시 적재 보류, 이어 붙인 원본·병합·테이블이 원본으로 직접 만든 것과 바이트 동일, 범위 밖 값에서 멈추고 고치면 이어감, manifest 누락 감지, `s3run` 실패 시 업로드 안 함
+- 호스트 (실행 전): ① `stage3/build.sh` ② `IMAGE=localhost:5000/windfc:0.3.0 REF=/data/mlops/ref/windfc-0.2.0 stage3/verify.sh` (0.2.0 결과가 그대로인지) ③ `stage4/verify-replay.sh` (실제 데이터로 1년 재생: 월별 모델 9개의 예측 = 정답 expanding, 마지막 병합·테이블 = 0단계)
+- `register`·`evaluate-prev`는 클러스터(MLflow)가 필요해 Airflow 설치 뒤 4단계 `verify.sh`에서 확인한다
 
 ---
 

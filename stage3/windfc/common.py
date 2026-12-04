@@ -5,3 +5,11 @@
 # 비정상 판정 기준(merge.ABN_*)과는 별개다.
 CAP_KW = 3600.0
 BLOCK_H = 3      # 예측 구간 길이 (시간)
+
+# 재학습: 학습 데이터가 이 개월 수 이상일 때만. evaluate의 expanding(4~12월 평가 = 1~3월 이후)과 같은 기준
+MIN_TRAIN_MONTHS = 3
+
+
+def enough_history(first_day, until) -> bool:
+    """first_day(데이터가 처음 있는 날)가 속한 달부터 until(미포함) 전까지 MIN_TRAIN_MONTHS개월 이상인지"""
+    return (until.year * 12 + until.month) - (first_day.year * 12 + first_day.month) >= MIN_TRAIN_MONTHS
