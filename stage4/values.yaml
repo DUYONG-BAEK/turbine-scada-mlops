@@ -1,0 +1,52 @@
+# Airflow Helm 차트 1.22.0 값 (install.sh가 쓴다). Secret은 install.sh가 만든다.
+# 차트 기본값과 다른 것만 적는다.
+
+# 차트 1.22.0이 맞춰 둔 Airflow 버전. 최신은 3.4.0(2026-11)이지만 차트와 함께 검증된 버전을 쓴다
+airflowVersion: "3.2.2"
+defaultAirflowTag: "3.2.2"
+
+# 태스크마다 워커 파드를 띄운다 (계획서 5장 "설치 결정"). Celery·Redis는 쓰지 않는다
+executor: KubernetesExecutor
+
+# 메타DB: 클러스터 밖 Postgres (1단계). 차트 내장 Postgres는 끈다
+postgresql:
+  enabled: false
+data:
+  metadataSecretName: airflow-metadata      # key: connection
+
+# 직접 만든 Secret을 쓴다. 차트가 만들게 두면 helm upgrade 때마다 API·JWT 키가 새로 생성된다
+fernetKeySecretName: airflow-fernet-key      # key: fernet-key
+apiSecretKeySecretName: airflow-api-secret-key   # key: api-secret-key
+jwtSecretName: airflow-jwt-secret            # key: jwt-secret
+
+# DAG: GitHub 공개 저장소의 dags/ 폴더를 git-sync로 받는다 (인증 없음)
+dags:
+  gitSync:
+    enabled: true
+    repo: https://github.com/DUYONG-BAEK/turbine-scada-mlops.git
+    branch: main
+    ref: main
+    subPath: dags
+    depth: 1
+    period: 30s
+    recommendedProbeSetting: true            # 차트가 앞으로 기본으로 바꿀 프로브 방식
+
+config:
+  dag_processor:
+    refresh_interval: 30                     # 새 DAG 파일을 찾는 주기(초). 기본 300초는 개발 중에 느리다
+  logging:
+    # 태스크 로그를 SeaweedFS에 올린다. KubernetesExecutor 워커 파드는 끝나면 지워져 로그도 사라지기 때문
+    remote_logging: 'True'
+    remote_base_log_folder: s3://airflow-logs/logs
+    remote_log_conn_id: s3_logs
+    delete_local_logs: 'True'
+
+# 모든 Airflow 컨테이너(워커 파드 포함)에 들어가는 환경변수
+env:
+  # S3 호환 저장소는 최신 boto3의 기본 체크섬 헤더를 거부할 수 있다 (1·2단계와 같음)
+  - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+  - {name: AWS_RESPONSE_CHECKSUM_VALIDATION, value: when_required}
+secret:
+  - envName: AIRFLOW_CONN_S3_LOGS            # 원격 로깅용 연결 (JSON)
+    secretName: airflow-s3-logs
+    secretKey: conn

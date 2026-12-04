@@ -3,7 +3,7 @@
 > 작성일: 2026-12-02 (같은 날 0단계 EDA 결과와 발전량 예측 범위 확정 반영: 4-3·6·7장)
 > 수정: 2026-12-03 SCADA 시각대 UTC 확정, 0단계 결과 고정 방법 추가 (6·7장) / 1단계 완료 (5·6장) / 2단계 완료 (5·6장)
 > 수정: 2026-12-04 3단계 완료 (5·6장), 0단계 실행 환경·프로젝트 구조 정정 (7장) / windfc 0.2.0: 비정상 판정 기준 상수화, 설비용량 3,619 → 3,600kW, 수치 갱신 (5·6·7장) / 7장 "수치 읽는 법" 추가 (NMAE 의미, 이론값 두 종류, 오차 분해, 기준선의 역할, 고정값 요약)
-> 수정: 2026-12-04 windfc 0.3.0 작성·검증 (5장)
+> 수정: 2026-12-04 windfc 0.3.0 작성·검증, Airflow 설치 스크립트 작성 (5장)
 > 수정: 2026-12-04 4단계 사전 결정: git·git-sync, 월 1회 재학습, 데이터 저장 위치와 근거, 재생 규칙, 데이터 공급(manifest), 처리 단위, 검증 실패 동작, 평가·등록 범위, 정답 비교, 설치 결정, 4단계 완료 기준 (5·6·7장)
 > 목적: GS풍력발전 ML 엔지니어(MLOps) 포지션 대비 학습 + AWS 없이 오픈소스로 MLOps 스택을 직접 조립해 보기
 > 환경: Rocky Linux 9 / 16코어 / 64GB RAM
@@ -398,6 +398,28 @@
   - 이어 붙인 GFS 원본은 줄 순서만 원본과 달랐다 (내용은 같음, 병합·테이블은 바이트 동일). 이후 원본 비교는 정렬 비교로 바꿨다
 - `register`·`evaluate-prev`는 클러스터(MLflow)가 필요해 Airflow 설치 뒤 4단계 `verify.sh`에서 확인한다
 
+### 4단계 Airflow 설치 (`stage4/install.sh`, 2026-12-04 작성. 설치 전)
+| 항목 | 값 |
+|---|---|
+| 차트 | `apache-airflow/airflow` 1.22.0 (2026-06), Airflow 3.2.2 (차트 기본값). 최신 Airflow는 3.4.0(2026-11)이지만 차트와 함께 검증된 버전을 쓴다 |
+| helm | 없거나 3.19 미만이면 v3.19.5를 `/usr/local/bin`에 설치 (get.helm.sh, sha256 확인). 차트 최소 요구 3.19.0 |
+| k8s | 네임스페이스 `airflow`, 릴리스 `airflow`. KubernetesExecutor (Celery·Redis 없음) |
+| 메타DB | Postgres DB `airflow`, 같은 이름의 전용 role. 연결 문자열은 `postgresql+psycopg2://` (드라이버 명시, 2단계와 같은 이유) → Secret `airflow-metadata` |
+| 비밀번호·키 | `/etc/mlops/airflow.env`(root 600, 처음에만 생성): DB 비밀번호, fernet 키, API 키, JWT 키, 관리자 비밀번호 → 각각 Secret. 차트가 만들게 두면 `helm upgrade` 때마다 API·JWT 키가 새로 생성된다 |
+| DAG | git-sync: `github.com/DUYONG-BAEK/turbine-scada-mlops` `main`의 `dags/` (공개 저장소, 인증 없음, 30초 주기). 새 DAG 파일 탐색 주기 `refresh_interval` 30초(기본 300초) |
+| 로그 | 원격 로깅 `s3://airflow-logs/logs`, 연결 `s3_logs`(Secret `airflow-s3-logs`, JSON). path 방식 주소 강제 |
+| 파이프라인 데이터 | 버킷 `windfc`. 공급기 원본 3개를 `s3://windfc/source/`에 올린다 (`/data/mlops/archive`에서 임시 폴더로 복사해 올림) |
+| windfc 파드 환경 | Secret `windfc-env`: `WINDFC_STORE=s3://windfc`, `AWS_ENDPOINT_URL`, S3 자격증명(1단계 계정), 체크섬 설정, `MLFLOW_TRACKING_URI`. KubernetesPodOperator가 `env_from`으로 붙인다 |
+| UI | `k3s kubectl -n airflow port-forward svc/airflow-api-server 18080:8080` → `http://localhost:18080` (admin / `AIRFLOW_ADMIN_PASSWORD`) |
+
+**설계 선택**
+- **`helm --wait`을 쓰지 않는다**: DB 마이그레이션·사용자 생성 job이 설치 후 hook이다. `--wait`이면 helm은 파드가 Ready가 되길 기다리고, 파드는 마이그레이션을 기다려 서로 멈춘다. hook 완료는 helm이 기다리고, 그 뒤 `rollout status`로 확인한다
+- **install.sh는 매번 rollout restart**: Secret만 바뀌면 파드가 재시작되지 않는다 (2단계와 같음)
+- **관리자 비밀번호는 임시 값 파일로**: `--set`으로 넘기면 프로세스 목록에 남는다
+- **S3 도우미는 windfc 이미지로 실행**: boto3가 들어 있다. 2단계 MLflow 이미지를 쓰던 방식과 같다
+
+**확인 (`stage4/verify-install.sh`)**: 구성 요소 준비, 이미지에 amazon·cncf.kubernetes provider, git-sync로 받은 `windfc_smoke` DAG 등록(import 오류 없음), 실행 성공(워커 파드 → windfc 파드 → S3 쓰기·읽기, MLflow `/health`), 태스크 로그가 `s3://airflow-logs`에, 원본 3개가 `s3://windfc/source/`에. 메타DB는 호스트에서 Postgres를 직접 조회한다 (2단계 verify와 같은 방식)
+
 ---
 
 ## 6. 구현 단계
@@ -703,8 +725,8 @@ turbine-scada-mlops/
 ├── docs/mlops-plan.md
 ├── stage0/                         # train/eda.py, prep/make_table_3h.py, baseline/baselines_3h.py, train/train_lgbm_3h.py (기록용 사본, 실행은 /data/mlops에서)
 ├── stage1/  stage2/  stage3/       # /data/stage에서 옮김. stage3-0.1.0은 넣지 않음
-├── stage4/                         # Airflow 설치·검증 스크립트
-└── dags/                           # git-sync가 Airflow에 연결하는 폴더
+├── stage4/                         # Airflow 설치·검증 스크립트, 재생 검증
+└── dags/                           # git-sync가 Airflow에 연결하는 폴더 (windfc_smoke.py: 설치 확인용)
 ```
 
 ### 실행 방법
