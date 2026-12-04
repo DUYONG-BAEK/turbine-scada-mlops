@@ -3,7 +3,7 @@
 > 작성일: 2026-12-02 (같은 날 0단계 EDA 결과와 발전량 예측 범위 확정 반영: 4-3·6·7장)
 > 수정: 2026-12-03 SCADA 시각대 UTC 확정, 0단계 결과 고정 방법 추가 (6·7장) / 1단계 완료 (5·6장) / 2단계 완료 (5·6장)
 > 수정: 2026-12-04 3단계 완료 (5·6장), 0단계 실행 환경·프로젝트 구조 정정 (7장) / windfc 0.2.0: 비정상 판정 기준 상수화, 설비용량 3,619 → 3,600kW, 수치 갱신 (5·6·7장) / 7장 "수치 읽는 법" 추가 (NMAE 의미, 이론값 두 종류, 오차 분해, 기준선의 역할, 고정값 요약)
-> 수정: 2026-12-04 windfc 0.3.0 작성·검증, Airflow 설치 스크립트 작성 (5장)
+> 수정: 2026-12-04 windfc 0.3.0 작성·검증, Airflow 설치·확인, 4단계 DAG 작성 (5장)
 > 수정: 2026-12-04 4단계 사전 결정: git·git-sync, 월 1회 재학습, 데이터 저장 위치와 근거, 재생 규칙, 데이터 공급(manifest), 처리 단위, 검증 실패 동작, 평가·등록 범위, 정답 비교, 설치 결정, 4단계 완료 기준 (5·6·7장)
 > 목적: GS풍력발전 ML 엔지니어(MLOps) 포지션 대비 학습 + AWS 없이 오픈소스로 MLOps 스택을 직접 조립해 보기
 > 환경: Rocky Linux 9 / 16코어 / 64GB RAM
@@ -398,7 +398,7 @@
   - 이어 붙인 GFS 원본은 줄 순서만 원본과 달랐다 (내용은 같음, 병합·테이블은 바이트 동일). 이후 원본 비교는 정렬 비교로 바꿨다
 - `register`·`evaluate-prev`는 클러스터(MLflow)가 필요해 Airflow 설치 뒤 4단계 `verify.sh`에서 확인한다
 
-### 4단계 Airflow 설치 (`stage4/install.sh`, 2026-12-04 작성. 설치 전)
+### 4단계 Airflow 설치 (`stage4/install.sh`, 2026-12-04 설치·확인 통과)
 | 항목 | 값 |
 |---|---|
 | 차트 | `apache-airflow/airflow` 1.22.0 (2026-06), Airflow 3.2.2 (차트 기본값). 최신 Airflow는 3.4.0(2026-11)이지만 차트와 함께 검증된 버전을 쓴다 |
@@ -419,6 +419,27 @@
 - **S3 도우미는 windfc 이미지로 실행**: boto3가 들어 있다. 2단계 MLflow 이미지를 쓰던 방식과 같다
 
 **확인 (`stage4/verify-install.sh`)**: 구성 요소 준비, 이미지에 amazon·cncf.kubernetes provider, git-sync로 받은 `windfc_smoke` DAG 등록(import 오류 없음), 실행 성공(워커 파드 → windfc 파드 → S3 쓰기·읽기, MLflow `/health`), 태스크 로그가 `s3://airflow-logs`에, 원본 3개가 `s3://windfc/source/`에. 메타DB는 호스트에서 Postgres를 직접 조회한다 (2단계 verify와 같은 방식)
+- 결과 (2026-12-04): helm v3.19.5 설치, 차트 설치 성공, `verify-install.sh` 통과 (Airflow 3.2.2, 구성 요소 api-server·dag-processor·scheduler·statsd·triggerer)
+- 차트가 설치 메시지(NOTES)에 관리자 비밀번호를 그대로 출력한다. 로컬 port-forward 전용이라 그대로 둔다
+
+### 4단계 DAG (`dags/`, 2026-12-04 작성. 검증 전)
+| DAG | 실행 | 태스크 |
+|---|---|---|
+| `windfc_feed` | 수동, 값 `days`(보낼 틱 수) | `feed` → Asset `s3://windfc/landing` 이벤트 |
+| `windfc_pipeline` | Asset 이벤트 또는 자기 자신이 다시 실행 | `ingest` → `has_training` → `prepare` → `train` → `register` → `evaluate_prev` → `has_more` → `run_again` |
+
+- 공용 정의는 `dags/windfc_tasks.py`: 이미지(`windfc:0.3.0`), Asset, windfc 파드를 띄우는 KubernetesPodOperator 함수 (Secret `windfc-env`를 `env_from`으로 붙임)
+- **ingest 결과를 XCom으로**: `ingest --result /airflow/xcom/return.json` + `do_xcom_push`. 다음 태스크는 `train_until`·`pending_left`를 읽는다
+- **학습 분기**: `has_training`(short circuit, `ignore_downstream_trigger_rules=False`)이 거짓이면 바로 아래 `prepare`만 건너뛰고, 나머지 학습 태스크는 상류가 건너뛰어져 따라서 건너뛰어진다. `has_more`는 `none_failed`라 학습을 건너뛴 경우에도 실행되고, 학습이 실패하면 실행되지 않는다
+- **다시 실행**: 남은 날짜가 있으면 `TriggerDagRunOperator`로 자기 자신을 실행한다. `max_active_runs=1`이라 지금 실행이 끝난 뒤 시작한다. 학습이 실패하면 다시 실행하지 않으므로 같은 실패를 반복하지 않는다. 고친 뒤 공급기를 다시 실행하거나(보낼 틱이 없어도 이벤트는 생김) 파이프라인을 수동 실행하면, `ingest`가 끝나지 않은 학습부터 다시 요청한다
+- **학습 태스크의 입출력**: `train/<until>/`의 테이블·모델을 `windfc.s3run`으로 받고 올린다. 학습 기준일은 XCom을 Jinja로 읽어 인자에 넣는다
+- `is_paused_upon_creation=False`: 두 DAG는 등록되자마자 실행 가능하다
+
+**4단계 완료 확인 (`stage4/verify.sh`)**
+- `--reset`이면 이전 재생 결과(S3 `landing/ raw/ validation/ state/ train/`, 등록 모델 `windfc-lgbm`)를 지우고 처음부터. 실행 중인 windfc DAG가 있으면 지우지 않는다
+- `windfc_feed`를 366틱으로 실행하고 끝날 때까지 1분마다 진행 상황 출력 (기본 최대 180분). 실패한 DAG 실행이 생기면 바로 멈춘다
+- 확인: 적재 마지막 날 2018-12-31, 마지막 학습 기준일 2019-01-01, 검증 기록 366개, MLflow 버전 10개·challenger = 마지막 버전, 4~12월용 버전 9개의 직전 버전 평가 예측 = 정답 expanding(문자열 비교)·지표(0.01 이내), 마지막 테이블·병합 CSV = 0단계(바이트)
+- MLflow는 `kubectl port-forward`(15001)로 연결해 windfc 이미지 안에서 `check_mlflow.py`로 확인한다
 
 ---
 
@@ -726,7 +747,7 @@ turbine-scada-mlops/
 ├── stage0/                         # train/eda.py, prep/make_table_3h.py, baseline/baselines_3h.py, train/train_lgbm_3h.py (기록용 사본, 실행은 /data/mlops에서)
 ├── stage1/  stage2/  stage3/       # /data/stage에서 옮김. stage3-0.1.0은 넣지 않음
 ├── stage4/                         # Airflow 설치·검증 스크립트, 재생 검증
-└── dags/                           # git-sync가 Airflow에 연결하는 폴더 (windfc_smoke.py: 설치 확인용)
+└── dags/                           # git-sync가 Airflow에 연결하는 폴더: windfc_feed.py, windfc_pipeline.py, windfc_tasks.py(공용), windfc_smoke.py(설치 확인용)
 ```
 
 ### 실행 방법

@@ -1,0 +1,27 @@
+"""windfc DAG 공용: 이미지, Asset, windfc 파드를 띄우는 KubernetesPodOperator 생성 함수 (DAG 정의 없음)."""
+from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
+from airflow.sdk import Asset
+from kubernetes.client import models as k8s
+
+WINDFC_IMAGE = "localhost:5000/windfc:0.3.0"
+NAMESPACE = "airflow"
+
+# 공급기가 하루치를 떨어뜨리면 생기는 이벤트. 파이프라인 DAG는 이것으로 실행된다
+LANDING = Asset("s3://windfc/landing")
+
+
+def windfc_pod(task_id: str, arguments: list[str], s3run: bool = False, **kwargs) -> KubernetesPodOperator:
+    """windfc 이미지 파드. s3run=True면 python -m windfc.s3run으로 감싼다 (저장소 ↔ 작업 폴더)"""
+    return KubernetesPodOperator(
+        task_id=task_id,
+        name=f"windfc-{task_id.replace('_', '-')}",
+        namespace=NAMESPACE,
+        image=WINDFC_IMAGE,
+        image_pull_policy="IfNotPresent",
+        cmds=["python", "-m", "windfc.s3run"] if s3run else None,  # 기본은 이미지 ENTRYPOINT (python -m windfc)
+        arguments=arguments,
+        env_from=[k8s.V1EnvFromSource(secret_ref=k8s.V1SecretEnvSource(name="windfc-env"))],
+        get_logs=True,
+        on_finish_action="delete_pod",
+        **kwargs,
+    )
