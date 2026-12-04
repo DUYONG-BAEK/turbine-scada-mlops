@@ -1,6 +1,7 @@
 """MLflow 연동: 학습한 모델 등록, 직전 버전의 지난달 성적 평가 (계획서 5장 "평가와 등록 범위").
 
 - register: 모델 파일을 MLflow에 기록·등록하고 `challenger` alias를 붙인다. `champion`은 건드리지 않는다 (6단계)
+            기준선 곡선(JSON)을 주면 같은 run의 baseline/ 아티팩트로 둔다 (0.4.0: 모델과 기준선이 짝으로 움직임)
             버전 태그 until = 학습 기준일. 끝나면 state/train.json에 until을 쓴다 (ingest가 학습 완료를 확인)
 - evaluate-prev: 학습 시점에는 새 모델의 성적을 잴 데이터가 없다. 대신 직전 버전(until = 한 달 전)이 지난달을
             얼마나 맞혔는지를 기준선과 함께 계산해 직전 버전의 run에 기록한다. 값은 0단계 expanding fold의 그 달과 같아야 한다
@@ -21,9 +22,10 @@ from .store import Store
 NAME = "windfc-lgbm"
 EXPERIMENT = "windfc"
 ALIAS = "challenger"
+CURVE_DIR = "baseline"  # run 아티팩트 안 기준선 곡선 폴더
 
 
-def register(table_csv: Path, model_path: Path, until: str) -> None:
+def register(table_csv: Path, model_path: Path, until: str, curve_path: Path | None = None) -> None:
     import mlflow
     import mlflow.lightgbm
     from mlflow import MlflowClient
@@ -43,6 +45,8 @@ def register(table_csv: Path, model_path: Path, until: str) -> None:
         })
         info = mlflow.lightgbm.log_model(booster, name="model", registered_model_name=NAME,
                                          pip_requirements=[f"lightgbm=={lgb.__version__}"])
+        if curve_path:
+            mlflow.log_artifact(str(curve_path), CURVE_DIR)
     version = info.registered_model_version
     client = MlflowClient()
     client.set_model_version_tag(NAME, version, "until", until)

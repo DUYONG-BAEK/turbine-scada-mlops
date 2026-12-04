@@ -4,6 +4,7 @@
 - 구조 오류는 실패: 그 날짜에서 멈추고 state를 넘기지 않는다. 고친 뒤 다시 실행하면 그 날짜부터 이어간다
 - 결측·NaN은 기록만 하고 통과. 검증은 데이터를 고치지 않는다 (계획서 5장 "검증 실패 시 동작")
 - --stop-at-month-end: 학습할 월말(학습 데이터가 충분한 달)을 처리하면 거기서 멈춘다. 한 번 실행에 학습이 한 번만 생기게 한다
+- --max-days N (0.4.0): 한 번 실행에 최대 N일만 적재한다. 운영 중(4/1~)에는 1 → 실행 1번 = 1일 (계획서 5장 "5단계 설계 결정")
 """
 import io
 import json
@@ -132,7 +133,7 @@ def due_until(st: Store, day: pd.Timestamp | None) -> str | None:
     return f"{until:%Y-%m-%d}"
 
 
-def main(stop_at_month_end: bool, result: Path | None) -> None:
+def main(stop_at_month_end: bool, result: Path | None, max_days: int | None = None) -> None:
     st = Store()
     state = json.loads(st.get(STATE) or b"{}")
     last = pd.Timestamp(state["last_date"]) if state.get("last_date") else None
@@ -165,6 +166,8 @@ def main(stop_at_month_end: bool, result: Path | None) -> None:
         expected = day + pd.Timedelta(days=1)
         if stop_at_month_end and due_until(st, day):  # 학습할 월말에서만 멈춤
             month_end = day
+            break
+        if max_days is not None and len(processed) >= max_days:
             break
 
     train_until = pending_train or (due_until(st, month_end) if month_end is not None else None)

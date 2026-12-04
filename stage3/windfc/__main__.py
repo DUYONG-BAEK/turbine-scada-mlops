@@ -5,7 +5,7 @@
   table    병합 CSV + GFS → 3시간 학습 테이블
   evaluate 기준선·LightGBM 월별 fold 평가 → reports/baseline, reports/lgbm
   train    모델 학습 → 모델 파일
-  predict  모델 파일로 대상일 구간별 출력 예측
+  predict  모델 파일로 대상일 구간별 출력 예측 (입력: 학습 테이블 또는 GFS 회차, 0.4.0)
 
 4단계 파이프라인 (저장소 WINDFC_STORE 사용, 0.3.0)
   feed          공급기: 원본을 틱(날짜)별로 잘라 landing/에 보냄
@@ -47,10 +47,14 @@ def main() -> None:
     p.add_argument("--table", type=Path, default="archive/table_3h.csv")
     p.add_argument("--until", help="이 날짜(UTC 0시) 이전 데이터로만 학습. 생략하면 전체")
     p.add_argument("--model", type=Path, required=True)
+    p.add_argument("--curve", type=Path, help="같은 학습 행으로 만든 기준선 풍향 곡선 JSON 저장 경로")
 
     p = sub.add_parser("predict")
-    p.add_argument("--table", type=Path, default="archive/table_3h.csv")
+    src = p.add_mutually_exclusive_group()
+    src.add_argument("--table", type=Path, default="archive/table_3h.csv")
+    src.add_argument("--gfs", type=Path, help="GFS 회차 CSV에서 바로 입력을 만듦 (SCADA 없는 대상일도 예측)")
     p.add_argument("--model", type=Path, required=True)
+    p.add_argument("--curve", type=Path, help="기준선 곡선 JSON. 주면 기준선 예측 base_kw도 저장")
     p.add_argument("--start", required=True, help="첫 대상일 (YYYY-MM-DD)")
     p.add_argument("--end", required=True, help="끝 대상일 (미포함)")
     p.add_argument("--out", type=Path, required=True)
@@ -61,6 +65,7 @@ def main() -> None:
     p = sub.add_parser("ingest")
     p.add_argument("--stop-at-month-end", action="store_true", help="월말을 적재하면 멈춤 (한 번에 학습 하나)")
     p.add_argument("--result", type=Path, help="결과 JSON 저장 경로 (Airflow XCom: /airflow/xcom/return.json)")
+    p.add_argument("--max-days", type=int, help="한 번 실행에 적재할 최대 날 수 (운영 중에는 1)")
 
     p = sub.add_parser("prepare")
     p.add_argument("--until", required=True, help="학습 기준일. 그 전날까지의 데이터로 병합·테이블")
@@ -69,6 +74,7 @@ def main() -> None:
     p.add_argument("--table", type=Path, default="archive/table_3h.csv")
     p.add_argument("--model", type=Path, required=True)
     p.add_argument("--until", required=True)
+    p.add_argument("--curve", type=Path, help="기준선 곡선 JSON (같은 run의 baseline/ 아티팩트로 저장)")
 
     p = sub.add_parser("evaluate-prev")
     p.add_argument("--table", type=Path, default="archive/table_3h.csv")
@@ -83,21 +89,22 @@ def main() -> None:
     elif a.cmd == "evaluate":
         evaluate.main(a.table, a.out_dir)
     elif a.cmd == "train":
-        model.train(a.table, a.until, a.model)
+        model.train(a.table, a.until, a.model, a.curve)
     elif a.cmd == "predict":
-        model.predict(a.table, a.model, a.start, a.end, a.out)
+        rows = table.from_gfs(a.gfs) if a.gfs else table.read(a.table)
+        model.predict(rows, a.model, a.start, a.end, a.out, a.curve)
     elif a.cmd == "feed":
         from . import feed
         feed.main(a.days)
     elif a.cmd == "ingest":
         from . import ingest
-        ingest.main(a.stop_at_month_end, a.result)
+        ingest.main(a.stop_at_month_end, a.result, a.max_days)
     elif a.cmd == "prepare":
         from . import prepare
         prepare.main(a.until)
     elif a.cmd == "register":
         from . import registry
-        registry.register(a.table, a.model, a.until)
+        registry.register(a.table, a.model, a.until, a.curve)
     elif a.cmd == "evaluate-prev":
         from . import registry
         registry.evaluate_prev(a.table, a.until, a.out)

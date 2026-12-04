@@ -7,7 +7,9 @@
   끝 값은 마지막 구간(21-24)에서 lead 36이 필요한데, 병합 CSV의 다음 날 00시는 다음 회차 값이라
   GFS 원본 CSV에서 같은 회차 값을 직접 읽는다.
 - diag_*: 사후 진단용(오차 원인 분해). 예측 입력으로 쓰지 않는다.
+- from_gfs (0.4.0): GFS 회차만으로 예측 입력 행을 만든다. 대상일은 아직 SCADA가 없는 미래라 테이블에 행이 없다
 """
+import io
 from pathlib import Path
 
 import numpy as np
@@ -62,6 +64,27 @@ def gfs_features(path: Path) -> pd.DataFrame:
     return f
 
 
+def round_floats(t: pd.DataFrame) -> pd.DataFrame:
+    """테이블 CSV에 저장하는 정밀도 (소수 넷째 자리)"""
+    return t.round({c: 4 for c in t.select_dtypes("float").columns})
+
+
+def from_gfs(gfs_csv) -> pd.DataFrame:
+    """GFS 회차(들)의 대상일 구간별 예측 입력 (t, date, block, gfs_init_time, 피처). SCADA를 쓰지 않는다.
+
+    학습 테이블과 같은 반올림을 하고 CSV로 썼다가 read로 다시 읽는다. 그래야 학습 테이블을 읽었을 때와
+    float 값까지 같다 (반올림한 값을 메모리로 바로 쓰면 CSV 파싱과 끝자리가 다를 수 있다)
+    """
+    f = gfs_features(gfs_csv).reset_index()
+    f["t"] = f.date + pd.to_timedelta(f.block * BLOCK_H, unit="h")
+    assert ((f.t - f.gfs_init_time) >= pd.Timedelta(hours=12)).all(), "발표 시각 이후가 아닌 구간이 있습니다"
+    feat = [c for c in f.columns if c.startswith("gfs_") and c != "gfs_init_time"]
+    buf = io.StringIO()
+    round_floats(f[["t", "date", "block", "gfs_init_time", *feat]].sort_values("t")).to_csv(buf, index=False)
+    buf.seek(0)
+    return read(buf)
+
+
 def main(merged_csv: Path, gfs_csv: Path, out_csv: Path) -> None:
     sc = scada_blocks(merged_csv)
     sc["date"] = sc.index.normalize()
@@ -76,7 +99,7 @@ def main(merged_csv: Path, gfs_csv: Path, out_csv: Path) -> None:
              "diag_wind", "diag_era5_ws100"]
     t = t[order].sort_values("t").reset_index(drop=True)
     out_csv.parent.mkdir(parents=True, exist_ok=True)
-    t.round({c: 4 for c in t.select_dtypes("float").columns}).to_csv(out_csv, index=False)
+    round_floats(t).to_csv(out_csv, index=False)
 
     print(f"행 {len(t):,} (일 {t.date.nunique()} x 구간 8) | 피처 {len(feat)}개")
     print(f"valid {t.valid.sum():,}행 | 그중 정상 {(t.valid & ~t.abnormal).sum():,}행 | 비정상 {(t.valid & t.abnormal).sum():,}행")

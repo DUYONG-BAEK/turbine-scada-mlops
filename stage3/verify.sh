@@ -3,7 +3,9 @@
 #  1) 0단계와 바이트 단위로 같아야 하는 것: 병합 CSV, 3시간 테이블, 기준선 예측(설비용량을 쓰지 않음)
 #  2) 설비용량 변경(3,619 → 3,600) 점검: 기준선 NMAE%_all·normal = 0단계 값 × 3619/3600 (반올림 오차 안)
 #  3) 1~11월로 학습해 저장한 모델을 다시 불러 12월 예측 = 이번 evaluate의 expanding 12월 fold
-#  4) 지표·LightGBM 결과를 이 이미지 버전의 기준 결과와 비교. 기준이 아직 없으면 1~3 통과 시 이번 결과를 기준으로 저장
+#  4) 0.4.0 예측 입력·기준선 곡선: GFS 회차에서 바로 만든 예측 = 테이블 경로 예측 (1년 전체),
+#     모델과 함께 저장한 곡선의 12월 기준선 예측 = evaluate expanding 12월 fold의 GFS+풍향 곡선
+#  5) 지표·LightGBM 결과를 이 이미지 버전의 기준 결과와 비교. 기준이 아직 없으면 1~4 통과 시 이번 결과를 기준으로 저장
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -50,7 +52,7 @@ else
 fi
 
 echo "== 3) 모델 저장 → 로드 → 추론 =="
-run train --until 2018-12-01 --model models/lgbm_until_2018-12-01.txt
+run train --until 2018-12-01 --model models/lgbm_until_2018-12-01.txt --curve models/curve_until_2018-12-01.json
 run predict --model models/lgbm_until_2018-12-01.txt --start 2018-12-01 --end 2019-01-01 --out preds/2018-12.csv
 # 정답: 이번 evaluate의 lgbm/preds_3h.csv에서 scheme=expanding, month=12인 행의 t와 p_lgbm(마지막 컬럼)
 awk -F, 'NR>1 && $1=="expanding" && $3==12 {print $2","$NF}' "$WORK/reports/lgbm/preds_3h.csv" > "$WORK/expected_2018-12.csv"
@@ -62,7 +64,21 @@ else
   bad "12월 추론 (정답 ${n}행): diff $WORK/expected_2018-12.csv $WORK/actual_2018-12.csv"
 fi
 
-echo "== 4) 기준 결과 ($REF) =="
+echo "== 4) 0.4.0 예측 입력·기준선 곡선 =="
+M=models/lgbm_until_2018-12-01.txt C=models/curve_until_2018-12-01.json G=archive/gfs_0p25_2018_dayahead.csv
+run predict --model $M --start 2018-01-01 --end 2019-01-01 --out preds/year_table.csv
+run predict --gfs $G --model $M --start 2018-01-01 --end 2019-01-01 --out preds/year_gfs.csv
+n=$(($(wc -l < "$WORK/preds/year_table.csv") - 1))
+same "$WORK/preds/year_gfs.csv" "$WORK/preds/year_table.csv" "GFS 회차 경로 예측 = 테이블 경로 예측 (${n}구간)"
+run predict --gfs $G --model $M --curve $C --start 2018-12-01 --end 2019-01-01 --out preds/2018-12_gfs.csv
+# 정답: expanding 12월의 t와 p_gfs_curve_dir(뒤에서 두 번째 컬럼). 예측 파일은 t,pred_kw,base_kw
+awk -F, 'NR>1 && $1=="expanding" && $3==12 {print $2","$(NF-1)}' "$WORK/reports/lgbm/preds_3h.csv" > "$WORK/expected_base_2018-12.csv"
+tail -n +2 "$WORK/preds/2018-12_gfs.csv" | cut -d, -f1,3 > "$WORK/actual_base_2018-12.csv"
+tail -n +2 "$WORK/preds/2018-12_gfs.csv" | cut -d, -f1,2 > "$WORK/actual_gfs_2018-12.csv"
+same "$WORK/actual_base_2018-12.csv" "$WORK/expected_base_2018-12.csv" "저장한 곡선의 12월 기준선 = expanding 12월 GFS+풍향 곡선"
+same "$WORK/actual_gfs_2018-12.csv" "$WORK/expected_2018-12.csv" "GFS 회차 경로 12월 LightGBM = expanding 12월 fold"
+
+echo "== 5) 기준 결과 ($REF) =="
 if [ -d "$REF/reports" ]; then
   for f in baseline/metrics_3h.csv lgbm/metrics_3h.csv lgbm/preds_3h.csv; do
     same "$WORK/reports/$f" "$REF/reports/$f" "reports/$f"
@@ -71,7 +87,7 @@ elif [ "$fail" -eq 0 ]; then
   mkdir -p "$REF" && cp -a "$WORK/reports" "$WORK/evaluate.log" "$REF/"
   echo "NEW   기준 결과가 없어 이번 결과를 기준으로 저장: $REF"
 else
-  echo "SKIP  1~3에 차이가 있어 기준 결과를 저장하지 않음"
+  echo "SKIP  1~4에 차이가 있어 기준 결과를 저장하지 않음"
 fi
 
 if [ "$fail" -eq 0 ]; then

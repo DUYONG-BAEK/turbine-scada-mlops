@@ -20,12 +20,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import model, table
+from . import baseline, model, table
 from .common import BLOCK_H, CAP_KW
 
-BIN = 0.5           # 풍속 구간 폭 (m/s)
-N_SECTOR = 12       # 풍향 30° 구간
-MIN_SECTOR_ROWS = 30
 PRICE = [(0.06, 4), (0.08, 3)]  # 오차율 이하 → 원/kWh (예측제도 방식, 실제는 1시간 단위라 근사)
 BASE_METHODS = ["persistence", "climatology", "gfs_curve", "gfs_curve_dir"]
 
@@ -33,38 +30,20 @@ BASE_METHODS = ["persistence", "climatology", "gfs_curve", "gfs_curve_dir"]
 def load(path: Path) -> pd.DataFrame:
     t = table.read(path)
     t["month"] = t.date.dt.month
-    t["ws"] = t[["gfs_s_wind_speed_100m", "gfs_e_wind_speed_100m"]].mean(axis=1)  # 한쪽이 비면 다른 쪽
-    s = t[["gfs_s_wind_direction_100m_sin", "gfs_e_wind_direction_100m_sin"]].mean(axis=1)
-    c = t[["gfs_s_wind_direction_100m_cos", "gfs_e_wind_direction_100m_cos"]].mean(axis=1)
-    deg = np.degrees(np.arctan2(s, c)) % 360
-    t["sector"] = ((deg + 15) // 30 % N_SECTOR).astype("Int64")  # 0 = 345~15° (EDA 15번과 같은 구간)
+    t = baseline.add_wind(t)  # ws, sector
     # 발표 시점 직전 구간 = 전날 block 3 (09-12 UTC)
     prev = t[t.block == 3].set_index("date").target
     t["persistence"] = (t.date - pd.Timedelta(days=1)).map(prev)
     return t
 
 
-def fit_curve(ws: np.ndarray, y: np.ndarray):
-    """풍속 구간별 중앙값을 선형으로 이은 곡선. 학습 범위 밖은 끝값 유지."""
-    b = np.round(ws / BIN)
-    med = pd.Series(y).groupby(b).median()
-    x, v = med.index.to_numpy() * BIN, med.to_numpy()
-    return lambda w: np.interp(w, x, v)
-
-
 def baseline_predict(train: pd.DataFrame, test: pd.DataFrame) -> pd.DataFrame:
     out = pd.DataFrame(index=test.index)
     out["climatology"] = test.block.map(train.groupby("block").target.mean())
 
-    base = fit_curve(train.ws.to_numpy(), train.target.to_numpy())
-    out["gfs_curve"] = base(test.ws.to_numpy())
-
-    pred = out.gfs_curve.to_numpy().copy()
-    for s, g in train.groupby("sector"):
-        m = test.sector.eq(s).fillna(False).to_numpy(dtype=bool)
-        if len(g) >= MIN_SECTOR_ROWS and m.any():
-            pred[m] = fit_curve(g.ws.to_numpy(), g.target.to_numpy())(test.ws.to_numpy()[m])
-    out["gfs_curve_dir"] = pred
+    x, v = baseline.curve_points(train.ws.to_numpy(), train.target.to_numpy())
+    out["gfs_curve"] = np.interp(test.ws.to_numpy(), x, v)
+    out["gfs_curve_dir"] = baseline.predict(baseline.fit(train), test)  # 운영(모델과 함께 저장)과 같은 함수
     out["persistence"] = test.persistence
     return out[BASE_METHODS]
 
