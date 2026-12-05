@@ -4,7 +4,8 @@
 - 구조 오류는 실패: 그 날짜에서 멈추고 state를 넘기지 않는다. 고친 뒤 다시 실행하면 그 날짜부터 이어간다
 - 결측·NaN은 기록만 하고 통과. 검증은 데이터를 고치지 않는다 (계획서 5장 "검증 실패 시 동작")
 - --stop-at-month-end: 학습할 월말(학습 데이터가 충분한 달)을 처리하면 거기서 멈춘다. 한 번 실행에 학습이 한 번만 생기게 한다
-- --max-days N (0.4.0): 한 번 실행에 최대 N일만 적재한다. 운영 중(4/1~)에는 1 → 실행 1번 = 1일 (계획서 5장 "5단계 설계 결정")
+- --max-days N (0.4.0): 한 번 실행에 최대 N일만 적재한다. 운영 중(9/1~)에는 1 → 실행 1번 = 1일 (계획서 5장 "5단계 설계 결정")
+- --first-train YYYY-MM-DD (0.5.1): 학습 기준일이 이 날짜 전인 월말은 학습하지 않는다 (운영 전에는 첫 champion용 학습 하나만)
 """
 import io
 import json
@@ -119,11 +120,14 @@ def validate(st: Store, day: pd.Timestamp, man: dict) -> tuple[dict, dict[str, b
     return rec, files
 
 
-def due_until(st: Store, day: pd.Timestamp | None) -> str | None:
-    """day가 월말이고 학습 데이터가 충분하며 그 달 학습이 아직 끝나지 않았으면 학습 기준일(until)"""
+def due_until(st: Store, day: pd.Timestamp | None, first_train: str | None = None) -> str | None:
+    """day가 월말이고 학습 데이터가 충분하며 그 달 학습이 아직 끝나지 않았으면 학습 기준일(until).
+    first_train이 있으면 until이 그 날짜 전인 달은 학습하지 않는다"""
     if day is None or (day + pd.Timedelta(days=1)).day != 1:
         return None
     until = day + pd.Timedelta(days=1)
+    if first_train and until < pd.Timestamp(first_train):
+        return None
     scada_days = [pd.Timestamp(k.split("/")[2].removesuffix(".csv")) for k in st.list("raw/scada/")]
     if not scada_days or not enough_history(min(scada_days), until):
         return None
@@ -133,7 +137,8 @@ def due_until(st: Store, day: pd.Timestamp | None) -> str | None:
     return f"{until:%Y-%m-%d}"
 
 
-def main(stop_at_month_end: bool, result: Path | None, max_days: int | None = None) -> None:
+def main(stop_at_month_end: bool, result: Path | None, max_days: int | None = None,
+         first_train: str | None = None) -> None:
     st = Store()
     state = json.loads(st.get(STATE) or b"{}")
     last = pd.Timestamp(state["last_date"]) if state.get("last_date") else None
@@ -143,8 +148,8 @@ def main(stop_at_month_end: bool, result: Path | None, max_days: int | None = No
 
     processed, month_end = [], None
     # 지난 실행이 월말에서 멈췄는데 학습이 끝나지 않았으면(실패 등) 더 적재하지 않고 학습부터 다시 한다
-    if stop_at_month_end and due_until(st, last):
-        pending_train, pending_ingest = due_until(st, last), []
+    if stop_at_month_end and due_until(st, last, first_train):
+        pending_train, pending_ingest = due_until(st, last, first_train), []
         print(f"{last:%Y-%m-%d} 월말 학습이 아직 끝나지 않아 적재하지 않습니다")
     else:
         pending_train, pending_ingest = None, pending
@@ -164,13 +169,13 @@ def main(stop_at_month_end: bool, result: Path | None, max_days: int | None = No
         notes = [f"{k} {v}" for k, v in rec["detail"].get("scada", {}).items() if v]
         print(f"적재 {d}: " + ", ".join(f"{k}={v}" for k, v in man["rows"].items()) + (f" | {notes}" if notes else ""))
         expected = day + pd.Timedelta(days=1)
-        if stop_at_month_end and due_until(st, day):  # 학습할 월말에서만 멈춤
+        if stop_at_month_end and due_until(st, day, first_train):  # 학습할 월말에서만 멈춤
             month_end = day
             break
         if max_days is not None and len(processed) >= max_days:
             break
 
-    train_until = pending_train or (due_until(st, month_end) if month_end is not None else None)
+    train_until = pending_train or (due_until(st, month_end, first_train) if month_end is not None else None)
     out = {
         "processed": processed,
         "last_date": processed[-1] if processed else (f"{last:%Y-%m-%d}" if last is not None else None),

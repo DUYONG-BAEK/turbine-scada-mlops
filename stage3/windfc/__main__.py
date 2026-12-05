@@ -15,7 +15,7 @@
   evaluate-prev 직전 버전의 지난달 성적을 기준선과 함께 MLflow에 기록
   (train·register·evaluate-prev는 클러스터에서 python -m windfc.s3run으로 감싸 실행)
 
-5단계 운영 (DB WINDFC_DB_URL 사용, 0.5.0)
+5단계 운영 (DB WINDFC_DB_URL 사용, 0.5.0. ingest --first-train 0.5.1)
   daily         적재한 날의 실측 8구간 → DB, 7일 대결 채점·승격
   forecast      마지막 적재일의 GFS 회차로 다음 날 예측 (champion, 대결 중이면 challenger) → DB
   champion      champion alias 지정 (운영 시작, 롤백). 사람이 실행
@@ -74,6 +74,7 @@ def main() -> None:
     p.add_argument("--max-days", type=int, help="한 번 실행에 적재할 최대 날 수 (운영 중에는 1)")
     p.add_argument("--one-day-if-champion", action="store_true",
                    help="champion이 있으면(운영 중) 한 번에 하루만. 없으면(운영 전) --max-days대로")
+    p.add_argument("--first-train", help="학습 기준일이 이 날짜(YYYY-MM-DD) 전인 월말은 학습하지 않음 (운영 시작일)")
 
     p = sub.add_parser("prepare")
     p.add_argument("--until", required=True, help="학습 기준일. 그 전날까지의 데이터로 병합·테이블")
@@ -122,7 +123,7 @@ def main() -> None:
             from . import registry
             if registry.champion_version() is not None:
                 max_days = 1
-        ingest.main(a.stop_at_month_end, a.result, max_days)
+        ingest.main(a.stop_at_month_end, a.result, max_days, a.first_train)
     elif a.cmd == "prepare":
         from . import prepare
         prepare.main(a.until)

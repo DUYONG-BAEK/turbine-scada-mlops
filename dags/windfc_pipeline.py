@@ -1,7 +1,7 @@
 """파이프라인 DAG: 수집 → 검증 → 실측·대결 → 학습 → 평가 → 등록 → 예측 (계획서 6장 4·5단계).
 
 공급기가 보낸 LANDING Asset 이벤트로 실행된다. 틱 X(X일이 끝난 시점) 기준 순서 (계획서 5장 "5단계 설계 결정"):
-1. ingest: 미처리 날짜를 날짜 순서대로 검증·적재. 학습할 월말에서 멈추고 결과(processed, train_until 등)를 XCom으로.
+1. ingest: 미처리 날짜를 날짜 순서대로 검증·적재. 학습할 월말(FIRST_TRAIN부터)에서 멈추고 결과(processed, train_until 등)를 XCom으로.
    champion이 있으면(운영 중) 한 번에 하루만 → 실행 1번 = 1일
 2. daily: 적재한 날의 실측 8구간 → DB, 7일 대결 채점·승격 (학습보다 먼저: 월말 X일은 지난 대결에 속함)
 3. 학습할 달이면: prepare(병합·테이블) → train(모델 + 기준선 곡선) → register(MLflow challenger, champion이 있으면 대결 시작)
@@ -23,6 +23,7 @@ DAYS = "{{ ti.xcom_pull(task_ids='ingest')['processed'] | join(',') }}"  # 이�
 TABLE = f"train/{U}/table_3h.csv"                           # prepare가 올린 테이블
 MODEL = f"train/{U}/lgbm.txt"                               # train이 올린 모델 파일
 CURVE = f"train/{U}/curve.json"                             # train이 올린 기준선 곡선 (모델과 같은 학습 행)
+FIRST_TRAIN = "2018-09-01"  # 재생 시나리오의 운영 시작일: 이 전 월말은 학습하지 않는다 (첫 학습 = 1~8월, 계획서 5장)
 
 with DAG(
     dag_id=DAG_ID,
@@ -33,7 +34,7 @@ with DAG(
     max_active_runs=1,
     tags=["windfc"],
 ):
-    ingest = windfc_pod("ingest", ["ingest", "--stop-at-month-end", "--one-day-if-champion",
+    ingest = windfc_pod("ingest", ["ingest", "--stop-at-month-end", "--one-day-if-champion", "--first-train", FIRST_TRAIN,
                                    "--result", "/airflow/xcom/return.json"], do_xcom_push=True)
     daily = windfc_pod("daily", ["daily", "--days", DAYS])
 
