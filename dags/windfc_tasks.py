@@ -3,7 +3,7 @@ from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperato
 from airflow.sdk import Asset
 from kubernetes.client import models as k8s
 
-WINDFC_IMAGE = "localhost:5000/windfc:0.5.0"
+WINDFC_IMAGE = "localhost:5000/windfc:0.5.1"
 NAMESPACE = "airflow"
 
 # 공급기가 하루치를 떨어뜨리면 생기는 이벤트. 파이프라인 DAG는 이것으로 실행된다

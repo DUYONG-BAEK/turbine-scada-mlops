@@ -5,7 +5,8 @@
 
 check 항목 (계획서 5장 "5단계 설계 결정" 검증. 판단에 미래 데이터가 쓰이지 않았는지를 본다)
  1) 완전성: 실측 = 적재한 날(2017-12-31 ~ 2018-12-31) × 8구간 (첫 틱 2017-12-31은 SCADA가 없어 n_obs = 0), champion 예측 09-01 ~ 12-31 × 8구간 (SCADA 없는 날 포함), 8월까지 예측 없음
- 2) 시점 누수: 모든 예측이 대상일 전날 틱에 그날 12 UTC GFS로 만들어졌고, 예측한 모델의 학습 기준일(until) ≤ 대상일
+ 2) 운영 전 학습 없음: 등록 버전의 학습 기준일이 모두 운영 시작일 이후 (첫 버전 = 1~8월)
+    시점 누수: 모든 예측이 대상일 전날 틱에 그날 12 UTC GFS로 만들어졌고, 예측한 모델의 학습 기준일(until) ≤ 대상일
     대결의 센 날 ≤ 판단 틱
  3) 재현: 날짜별 오차·승자·센 날을 DB의 예측·실측으로 다시 계산 = 기록, 승격 규칙(7일 중 4승)을 다시 적용 = 결과,
     결과로 다시 만든 champion 이력 = 매일 champion 예측의 모델 버전, challenger 예측은 대결 기간에만, MLflow alias·태그 = DB
@@ -95,7 +96,11 @@ check(len(cf) == len(want) * 8 and set(cf.date) == set(want) and f.date.min() ==
       f"champion 예측 {len(cf)}행 = {GO_LIVE:%m-%d} ~ {LAST:%m-%d} {len(want)}일 × 8구간, 운영 시작 전 예측 없음",
       f"champion 예측 {len(cf)}행, 첫 대상일 {f.date.min()}")
 
-# ---------- 2) 시점 누수
+# ---------- 2) 운영 전 학습 없음, 시점 누수
+first_v = min(until)
+check(until[first_v] == GO_LIVE and all(u >= GO_LIVE for u in until.values()),
+      f"운영 전 학습 없음: 첫 버전 v{first_v}의 학습 기준일 {until[first_v]:%Y-%m-%d}, 등록 {len(until)}개",
+      f"운영 시작 전 기준일로 학습한 버전: {sorted((v, f'{u:%Y-%m-%d}') for v, u in until.items() if u < GO_LIVE)}")
 tick_ok = (pd.to_datetime(f.tick) == f.date - pd.Timedelta(days=1)).all()
 gfs_ok = (naive(f.gfs_init_time) == pd.to_datetime(f.tick) + pd.Timedelta(hours=12)).all()
 check(tick_ok and gfs_ok, "모든 예측: 대상일 전날 틱, 그날 12 UTC GFS 회차", f"틱 {tick_ok}, GFS 회차 {gfs_ok}")
@@ -127,7 +132,7 @@ check(not rec_bad, f"대결 날짜별 {len(td)}건: DB의 예측·실측으로 �
       f"다시 계산과 다른 날: {rec_bad[:5]}")
 
 # 대결 결과·champion 이력을 규칙으로 다시 만든다
-champ_from = {GO_LIVE: registry.version_by_until(f"{GO_LIVE:%Y-%m-%d}")}  # 운영 시작: 사람이 지정한 1~8월 모델
+champ_from = {GO_LIVE: registry.version_by_until(f"{GO_LIVE:%Y-%m-%d}")}  # 운영 시작: 사람이 지정한 1~8월 모델 (v1)
 rule_bad, starts = [], {}
 for r in tr.itertuples():
     v = r.challenger_version

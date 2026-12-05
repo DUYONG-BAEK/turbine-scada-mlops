@@ -70,9 +70,9 @@ def new_store(name):
     return st
 
 
-def ingest_run(stop=True, max_days=None):
+def ingest_run(stop=True, max_days=None, first_train=None):
     out = ROOT / "result.json"
-    ingest.main(stop, out, max_days)
+    ingest.main(stop, out, max_days, first_train)
     return json.loads(out.read_text())
 
 
@@ -173,6 +173,17 @@ r = ingest_run(max_days=1)
 check(r["processed"] == ["2018-01-01"] and r["pending_left"] == 3, "다음 실행은 다음 날")
 r = ingest_run(max_days=10)
 check(r["processed"] == ["2018-01-02", "2018-01-03", "2018-01-04"] and r["pending_left"] == 0, "남은 날보다 크면 남은 날만")
+
+# ---------- 3d) 0.5.1 --first-train: 운영 시작 전 월말은 학습하지 않음
+new_store("first-train")
+feed.main(1000)
+r = ingest_run(first_train="2018-05-01")
+check(r["processed"][-1] == "2018-04-03" and r["month_end"] is None and r["train_until"] is None and r["pending_left"] == 0,
+      "first_train 5/1 → 3/31에서 멈추지 않고 학습 없이 끝까지 적재")
+new_store("first-train-2")
+feed.main(1000)
+r = ingest_run(first_train="2018-04-01")
+check(r["month_end"] == "2018-03-31" and r["train_until"] == "2018-04-01", "first_train 4/1 → 3/31에서 학습 (기준일 = first_train)")
 
 # ---------- 4) 검증 실패: 범위 밖 값 → 그 날짜에서 멈춤, 고치면 이어감
 st2 = new_store("bad")
