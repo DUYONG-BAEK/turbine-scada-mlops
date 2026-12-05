@@ -483,7 +483,8 @@
 - 첫 대결: v1(1~3월, champion) vs v2(1~4월), 5/1~5/7
 - MLflow 기록: challenger 버전에 승리 일수, 사용한 날짜 목록, 승격 여부, 판단일
 
-**틱 X에서의 순서 (운영 중)**: 적재(X일) → 월말이면 학습·등록(새 challenger) → 대결 집계(X일 실측) → 승격 판단 → X+1일 예측(champion, 대결 중인 challenger) → Postgres
+**틱 X에서의 순서 (운영 중)**: 적재(X일) → 대결 집계(X일 실측) → 승격 판단 → 월말이면 학습·등록(새 challenger) → X+1일 예측(champion, 대결 중인 challenger) → Postgres
+- (2026-12-05 구현 때 수정) 처음에는 학습·등록을 대결 집계보다 앞에 두었다. 월말 X일은 진행 중인 대결에 속한 날이므로 새 challenger 등록(진행 중 대결 종료)보다 먼저 채점한다
 
 **운영 시작 절차 (재생)**: 03-31 틱까지 공급(묶음) → v1 학습·등록 확인 → champion 지정(검증 스크립트가 사람 역할) → 파이프라인 실행으로 04-01 예측 → 나머지 틱 공급(하루 1번 실행)
 
@@ -535,10 +536,29 @@
 
 - 설계 결정 표와 다른 점: 기준선 예측은 별도 테이블 대신 `forecast.base_kw` 컬럼으로 둔다 (키가 같고 곡선이 그 행의 모델 버전에 딸려 있음). 대결은 날짜별(`trial_day`)과 요약(`trial`)으로 나눴다. 요약은 Grafana에서 승격 이력을 보여 주는 데 쓴다 (MLflow는 Grafana가 읽지 못함)
 - 7단계 진단 컬럼(터빈 실측 풍속, ERA5)은 7단계에서 추가한다
-- 파이프라인이 쓰는 Postgres 드라이버(psycopg)는 이 DB에 쓰는 코드를 넣을 때 windfc 이미지에 추가한다
+- 파이프라인이 쓰는 Postgres 드라이버(psycopg 3.3.9)는 windfc 0.5.0 이미지에 추가했다
 - **확인 (`stage5/verify-db.sh`)**: ① 테이블 4개, 소유자 `windfc` ② `windfc`로 비밀번호 접속: 시간대 UTC, 같은 키 upsert가 덮어씀(트랜잭션을 되돌려 데이터는 남기지 않음) ③ `windfc_ro`: 읽기 가능, 쓰기 거부(permission denied) ④ `airflow` 네임스페이스 파드에서 Secret `windfc-db`로 접속 (이미지는 1단계의 `localhost:5000/smoke/postgres:17`)
 - 호스트 (2026-12-05): `install-db.sh` → `verify-db.sh` ①~④ 통과 (파드 접속 결과 `windfc|0`)
 - 로컬 확인 (PostgreSQL 16, podman·k3s 대역 스크립트): install 두 번 실행(재실행 안전) 후 ①~③ 통과, ④ 파드 매니페스트 파싱·명령 실행 확인. 음성 대조: 시간대를 바꾸거나 읽기 role에 INSERT를 주면 해당 검사가 실패. 읽기 role이 나중에 만든 테이블도 읽음
+
+### windfc 0.5.0 + 5단계 DAG (2026-12-05 작성, 로컬 재생 확인. 호스트 검증 대기)
+매일 운영(실측·대결·승격·예측)을 패키지와 DAG에 넣었다. 0.4.0까지의 명령은 결과가 같다 (`stage3/verify.sh`로 회귀 확인).
+
+| 변경 | 내용 |
+|---|---|
+| `serving.py` (새 모듈) | 실측(`actual_blocks`), 대결 채점·승격(`score_day`), 대결 시작(`open_trial`), 다음 날 예측(`forecast`) |
+| `db.py` (새 모듈) | `WINDFC_DB_URL`로 Postgres 접속. psycopg 3.3.9를 requirements에 추가 |
+| `daily --days d1,d2,…` | 적재한 날마다: `raw/scada/<날짜>.csv`로 그날 8구간 실측 → `actual`, 대결 중이면 그날 채점 → `trial_day`, 7일째면 판단 → `trial`·MLflow 태그·승격(alias 변경). 한 날짜의 실측·채점·승격은 DB 트랜잭션 하나 |
+| `forecast` | 마지막 적재일 X의 GFS 회차(X일 12 UTC)로 X+1일 8구간 예측. champion(+ 대결 중인 challenger)의 MLflow 모델과 같은 run의 기준선 곡선으로 `pred_kw`·`base_kw` → `forecast`. champion이 없으면(운영 전) 하지 않음 |
+| `register` | 등록 뒤 champion이 있고 새 버전과 다르면 대결 시작 (첫날 = 학습 기준일, 진행 중 대결은 superseded로 종료) |
+| `champion --until D \| --version N` | 사람이 champion 지정 (운영 시작, 수동 롤백). 이유는 버전 태그 `champion_reason` |
+| `ingest --one-day-if-champion` | champion이 있으면(운영 중) 한 번에 하루만 적재 → 실행 1번 = 1일 |
+
+- **DAG**: `ingest → daily → has_training → prepare → train → register → evaluate_prev → forecast → has_more → 다시 실행`. 학습이 없는 날은 학습 태스크만 건너뛰고 `forecast`는 실행된다(`none_failed`). 파드는 Secret `windfc-env`(S3·MLflow)와 `windfc-db`(DB)를 모두 받는다. 이미지 `windfc:0.5.0`
+- **실측**: 학습 테이블과 같은 함수(`table.scada_blocks`)로 하루치 SCADA만 집계한다. 처음에는 1년 테이블과 77구간에서 소수 넷째 자리가 1 달랐다. 원인은 pandas 그룹 평균이 컬럼에 NaN이 있을 때와 없을 때 다른 합산 경로를 써서 마지막 비트가 다른 것. 1년 테이블에는 항상 NaN이 있으므로 하루치에도 다음 날 00:00 빈 슬롯(NaN)을 하나 붙여 같은 경로를 타게 했다 → 2,920구간 모두 같음. `stage3/tests/test_serving.py`가 가짜 데이터(하루 전체·일부 누락 포함)로 확인한다
+- **채점**: 그날 실측 valid 8구간이 모두 있어야 센다. 양쪽 예측을 `target_time` 순서로 더해(합산 순서 고정) NMAE = 평균 |예측−실측| / 3,600 × 100. challenger 예측의 모델 버전이 대결 버전과 다르면 오류. champion 쪽 버전은 확인하지 않는다 (대결 중 수동 롤백 허용)
+- **`stage5/check_serving.py`** (재생 후 확인, DAG 밖): ① 완전성: 실측 2,920구간, champion 예측 4/1~12/31 매일 8구간, 운영 전 예측 없음 ② 시점 누수: 예측 틱 = 대상일 전날, GFS 회차 = 틱 12 UTC, 예측 모델의 학습 기준일 ≤ 대상일, 대결에 쓴 날 ≤ 판단 틱 ③ 재현: DB 예측·실측으로 날짜별 NMAE·승자를 다시 계산, 규칙(7일·4승·superseded)을 다시 적용한 결과 = `trial`·MLflow 태그, 승격 이력대로 매일 champion 버전이 바뀌었는지, 현재 alias, challenger 예측은 대결 기간에만 ④ 예측 재계산: 버전별 MLflow 모델·곡선과 GFS 원본으로 다시 예측한 값 = DB ⑤ 4월 champion(v1) LightGBM·기준선 = 정답 expanding 4월 ⑥ 실측 = 마지막 학습 테이블. 끝에 참고로 기간별 NMAE를 출력한다 (운영 규칙 선택에는 쓰지 않음)
+- **`stage5/verify.sh`**: 운영 시작 절차대로 재생 → `check_serving.py`. `--reset`이면 S3 파이프라인 데이터·등록 모델·DB를 지우고 처음부터. 운영 전 91틱 공급 → v1 학습 대기 → 사람 역할로 v1 champion 지정 → 파이프라인 1번(4/1 예측) → 나머지 틱 공급 → 대기(1분마다 진행·하루당 시간 출력) → 확인
 
 ---
 

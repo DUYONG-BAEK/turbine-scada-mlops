@@ -15,6 +15,12 @@
   evaluate-prev 직전 버전의 지난달 성적을 기준선과 함께 MLflow에 기록
   (train·register·evaluate-prev는 클러스터에서 python -m windfc.s3run으로 감싸 실행)
 
+5단계 운영 (DB WINDFC_DB_URL 사용, 0.5.0)
+  daily         적재한 날의 실측 8구간 → DB, 7일 대결 채점·승격
+  forecast      마지막 적재일의 GFS 회차로 다음 날 예측 (champion, 대결 중이면 challenger) → DB
+  champion      champion alias 지정 (운영 시작, 롤백). 사람이 실행
+  register는 등록 뒤 champion이 있으면 7일 대결을 시작한다
+
 경로 기본값은 0단계와 같은 상대 경로(작업 폴더 기준)다.
 """
 import argparse
@@ -66,6 +72,8 @@ def main() -> None:
     p.add_argument("--stop-at-month-end", action="store_true", help="월말을 적재하면 멈춤 (한 번에 학습 하나)")
     p.add_argument("--result", type=Path, help="결과 JSON 저장 경로 (Airflow XCom: /airflow/xcom/return.json)")
     p.add_argument("--max-days", type=int, help="한 번 실행에 적재할 최대 날 수 (운영 중에는 1)")
+    p.add_argument("--one-day-if-champion", action="store_true",
+                   help="champion이 있으면(운영 중) 한 번에 하루만. 없으면(운영 전) --max-days대로")
 
     p = sub.add_parser("prepare")
     p.add_argument("--until", required=True, help="학습 기준일. 그 전날까지의 데이터로 병합·테이블")
@@ -75,6 +83,17 @@ def main() -> None:
     p.add_argument("--model", type=Path, required=True)
     p.add_argument("--until", required=True)
     p.add_argument("--curve", type=Path, help="기준선 곡선 JSON (같은 run의 baseline/ 아티팩트로 저장)")
+
+    p = sub.add_parser("daily")
+    p.add_argument("--days", default="", help="적재한 날짜들 (쉼표로 구분, 비어 있으면 아무것도 안 함)")
+
+    sub.add_parser("forecast")
+
+    p = sub.add_parser("champion")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--version", type=int)
+    g.add_argument("--until", help="학습 기준일 태그로 버전을 찾음 (예: 2018-04-01 = 1~3월 학습)")
+    p.add_argument("--reason", default="수동 지정")
 
     p = sub.add_parser("evaluate-prev")
     p.add_argument("--table", type=Path, default="archive/table_3h.csv")
@@ -98,13 +117,28 @@ def main() -> None:
         feed.main(a.days)
     elif a.cmd == "ingest":
         from . import ingest
-        ingest.main(a.stop_at_month_end, a.result, a.max_days)
+        max_days = a.max_days
+        if a.one_day_if_champion:
+            from . import registry
+            if registry.champion_version() is not None:
+                max_days = 1
+        ingest.main(a.stop_at_month_end, a.result, max_days)
     elif a.cmd == "prepare":
         from . import prepare
         prepare.main(a.until)
     elif a.cmd == "register":
+        from . import registry, serving
+        version = registry.register(a.table, a.model, a.until, a.curve)
+        serving.open_trial(version, a.until)
+    elif a.cmd == "daily":
+        from . import serving
+        serving.daily([d for d in a.days.split(",") if d])
+    elif a.cmd == "forecast":
+        from . import serving
+        serving.forecast()
+    elif a.cmd == "champion":
         from . import registry
-        registry.register(a.table, a.model, a.until, a.curve)
+        registry.set_champion(a.version or registry.version_by_until(a.until), a.reason)
     elif a.cmd == "evaluate-prev":
         from . import registry
         registry.evaluate_prev(a.table, a.until, a.out)
