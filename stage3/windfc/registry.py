@@ -1,9 +1,11 @@
 """MLflow 연동: 학습한 모델 등록, 직전 버전의 지난달 성적 평가 (계획서 5장 "평가와 등록 범위").
 
 - register: 모델 파일을 MLflow에 기록·등록하고 `challenger` alias를 붙인다. `champion`은 건드리지 않는다 (6단계)
+            기준선 곡선(JSON)을 주면 같은 run의 baseline/ 아티팩트로 둔다 (0.4.0: 모델과 기준선이 짝으로 움직임)
             버전 태그 until = 학습 기준일. 끝나면 state/train.json에 until을 쓴다 (ingest가 학습 완료를 확인)
 - evaluate-prev: 학습 시점에는 새 모델의 성적을 잴 데이터가 없다. 대신 직전 버전(until = 한 달 전)이 지난달을
             얼마나 맞혔는지를 기준선과 함께 계산해 직전 버전의 run에 기록한다. 값은 0단계 expanding fold의 그 달과 같아야 한다
+- champion (0.5.0): 운영 모델 alias. 첫 지정(운영 시작)과 롤백은 사람이 `champion` 명령으로, 이후 승격은 7일 대결(serving)이 한다
 MLFLOW_TRACKING_URI 환경변수가 필요하다. 아티팩트는 MLflow 서버 프록시를 거친다 (S3 자격증명 불필요).
 """
 import hashlib
@@ -21,9 +23,11 @@ from .store import Store
 NAME = "windfc-lgbm"
 EXPERIMENT = "windfc"
 ALIAS = "challenger"
+CHAMPION = "champion"
+CURVE_DIR = "baseline"  # run 아티팩트 안 기준선 곡선 폴더
 
 
-def register(table_csv: Path, model_path: Path, until: str) -> None:
+def register(table_csv: Path, model_path: Path, until: str, curve_path: Path | None = None) -> int:
     import mlflow
     import mlflow.lightgbm
     from mlflow import MlflowClient
@@ -43,12 +47,47 @@ def register(table_csv: Path, model_path: Path, until: str) -> None:
         })
         info = mlflow.lightgbm.log_model(booster, name="model", registered_model_name=NAME,
                                          pip_requirements=[f"lightgbm=={lgb.__version__}"])
+        if curve_path:
+            mlflow.log_artifact(str(curve_path), CURVE_DIR)
     version = info.registered_model_version
     client = MlflowClient()
     client.set_model_version_tag(NAME, version, "until", until)
     client.set_registered_model_alias(NAME, ALIAS, version)
     Store().put(TRAIN_STATE, json.dumps({"last_until": until, "version": str(version)}).encode())
     print(f"REGISTER name={NAME} version={version} run_id={run.info.run_id} until={until} rows={len(tr)} alias={ALIAS}")
+    return int(version)
+
+
+def champion_version() -> int | None:
+    """지금 champion alias가 가리키는 버전. 없으면 None (운영 시작 전)"""
+    from mlflow import MlflowClient
+    from mlflow.exceptions import MlflowException
+
+    try:
+        return int(MlflowClient().get_model_version_by_alias(NAME, CHAMPION).version)
+    except MlflowException:
+        return None
+
+
+def version_by_until(until: str) -> int:
+    """학습 기준일(until 태그)로 버전을 찾는다. 같은 달을 다시 학습했으면 최신"""
+    from mlflow import MlflowClient
+
+    found = [int(v.version) for v in MlflowClient().search_model_versions(f"name='{NAME}'") if v.tags.get("until") == until]
+    if not found:
+        raise LookupError(f"until={until}인 {NAME} 버전이 없습니다")
+    return max(found)
+
+
+def set_champion(version: int, reason: str) -> None:
+    """champion alias를 옮기고 그 버전에 이유를 태그로 남긴다 (운영 시작, 승격, 롤백)"""
+    from mlflow import MlflowClient
+
+    client = MlflowClient()
+    before = champion_version()
+    client.set_registered_model_alias(NAME, CHAMPION, str(version))
+    client.set_model_version_tag(NAME, str(version), "champion_reason", reason)
+    print(f"CHAMPION {before} → {version} ({reason})")
 
 
 def evaluate_prev(table_csv: Path, until: str, out_csv: Path) -> None:

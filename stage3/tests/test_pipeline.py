@@ -1,4 +1,4 @@
-"""windfc 0.3.0 공급·적재·조립 로컬 테스트 (가짜 데이터, file:// 저장소). lightgbm·boto3·mlflow 없이 실행된다.
+"""windfc 0.3.0~0.4.0 공급·적재·조립·예측 입력 로컬 테스트 (가짜 데이터, file:// 저장소). lightgbm·boto3·mlflow 없이 실행된다.
 
 python -I stage3/tests/test_pipeline.py stage3   (저장소 루트에서. 개발 컨테이너처럼 pandas가 있는 곳)
 """
@@ -70,9 +70,9 @@ def new_store(name):
     return st
 
 
-def ingest_run(stop=True):
+def ingest_run(stop=True, max_days=None):
     out = ROOT / "result.json"
-    ingest.main(stop, out)
+    ingest.main(stop, out, max_days)
     return json.loads(out.read_text())
 
 
@@ -144,6 +144,18 @@ table.main(ref / "merged.csv", ref / "a/gfs.csv", ref / "table.csv")
 check(st.get("train/2018-04-01/table_3h.csv") == (ref / "table.csv").read_bytes(), "테이블 (~3/31) = 원본으로 만든 테이블")
 check(st.get("train/2018-04-01/merged_2018_10min.csv") == (ref / "merged.csv").read_bytes(), "병합 CSV (~3/31) = 원본으로 만든 병합")
 
+# ---------- 3b) 0.4.0 예측 입력: GFS 회차 하나만으로 (SCADA 없이) = 학습 테이블의 같은 날 피처
+(work / "one").mkdir()
+for tick, target in [("2018-01-27", "2018-01-28"), ("2018-01-26", "2018-01-27")]:
+    st.download(f"raw/gfs/{tick}.csv", work / "one/gfs.csv")
+    x = table.from_gfs(work / "one/gfs.csv")
+    tb = table.read(ref / "table.csv")
+    tb = tb[tb.date == target][x.columns].reset_index(drop=True)
+    check(len(x) == 8 and (x.date == target).all() and x.to_csv(index=False) == tb.to_csv(index=False),
+          f"틱 {tick}의 GFS 회차 → {target} 8구간, 피처 = 테이블의 같은 행")
+check(table.read(ref / "table.csv").query("date == '2018-01-27'").valid.sum() == 0,
+      "(위 1/27은 SCADA가 없는 날: 테이블 타깃은 없지만 예측 입력은 만들어짐)")
+
 # 전체 기간: 원본과 완전히 같아야 함 (원본 정렬이 날짜순일 때)
 shutil.rmtree(work / "archive")
 prepare.main("2018-04-04")
@@ -151,6 +163,16 @@ for name, src in [("scada", "T1.csv"), ("gfs", "gfs.csv"), ("era5", "era5.csv")]
     check(Path(feed.SOURCES[name][1]).read_bytes() == (SRC / src).read_bytes(), f"조립 {name} 전체 = 원본 파일 그대로")
 merge.main(SRC / "T1.csv", SRC / "era5.csv", SRC / "gfs.csv", ref / "merged_full.csv")
 check(Path("archive/merged_2018_10min.csv").read_bytes() == (ref / "merged_full.csv").read_bytes(), "병합 CSV 전체 = 원본으로 만든 병합")
+
+# ---------- 3c) 0.4.0 --max-days: 운영 중에는 실행 1번 = 1일
+st3 = new_store("daily")
+feed.main(5)
+r = ingest_run(max_days=1)
+check(r["processed"] == ["2017-12-31"] and r["pending_left"] == 4, f"max_days=1 → 1일만 적재 {r['processed']}")
+r = ingest_run(max_days=1)
+check(r["processed"] == ["2018-01-01"] and r["pending_left"] == 3, "다음 실행은 다음 날")
+r = ingest_run(max_days=10)
+check(r["processed"] == ["2018-01-02", "2018-01-03", "2018-01-04"] and r["pending_left"] == 0, "남은 날보다 크면 남은 날만")
 
 # ---------- 4) 검증 실패: 범위 밖 값 → 그 날짜에서 멈춤, 고치면 이어감
 st2 = new_store("bad")
