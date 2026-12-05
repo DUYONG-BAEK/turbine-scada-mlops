@@ -5,7 +5,7 @@
 > 수정: 2026-12-04 3단계 완료 (5·6장), 0단계 실행 환경·프로젝트 구조 정정 (7장) / windfc 0.2.0: 비정상 판정 기준 상수화, 설비용량 3,619 → 3,600kW, 수치 갱신 (5·6·7장) / 7장 "수치 읽는 법" 추가 (NMAE 의미, 이론값 두 종류, 오차 분해, 기준선의 역할, 고정값 요약)
 > 수정: 2026-12-04 windfc 0.3.0 작성·검증, Airflow 설치·확인, 4단계 DAG 작성 / 4단계 완료 (5·6장)
 > 수정: 2026-12-04 4단계 사전 결정: git·git-sync, 월 1회 재학습, 데이터 저장 위치와 근거, 재생 규칙, 데이터 공급(manifest), 처리 단위, 검증 실패 동작, 평가·등록 범위, 정답 비교, 설치 결정, 4단계 완료 기준 (5·6·7장)
-> 수정: 2026-12-04 5단계 사전 결정: 운영 시작 4/1(첫 champion 수동 지정), 4/1부터 하루 1회 실행, 7일 대결 승격 규칙(6단계에서 앞당김), 기준선 = champion의 학습 데이터, API·Postgres·Grafana 범위, 시점 기준 검증 (5·6장) / windfc 0.4.0 작성·검증 (2026-12-05 호스트 통과, 5장) / 5단계 DB 스크립트 (5장)
+> 수정: 2026-12-04 5단계 사전 결정: 운영 시작 4/1(첫 champion 수동 지정), 4/1부터 하루 1회 실행, 7일 대결 승격 규칙(6단계에서 앞당김), 기준선 = champion의 학습 데이터, API·Postgres·Grafana 범위, 시점 기준 검증 (5·6장) / windfc 0.4.0 작성·검증 (2026-12-05 호스트 통과, 5장) / 5단계 DB 설치·확인 (2026-12-05 호스트 통과, 5장)
 > 목적: GS풍력발전 ML 엔지니어(MLOps) 포지션 대비 학습 + AWS 없이 오픈소스로 MLOps 스택을 직접 조립해 보기
 > 환경: Rocky Linux 9 / 16코어 / 64GB RAM
 
@@ -518,7 +518,7 @@
   - 4) 실제 데이터: GFS 회차 경로 예측 = 테이블 경로 예측 (2,920구간), 저장한 곡선의 12월 기준선 = expanding 12월 GFS+풍향 곡선, GFS 경로 12월 LightGBM = expanding 12월 fold
   - 이미지에는 mlflow-skinny 의존성으로 fastapi 0.165.1·uvicorn 0.55.0이 이미 들어 있다 (5단계 API에서 쓸 때는 버전을 requirements에 명시한다)
 
-### 5단계 DB (`stage5/install-db.sh`, 2026-12-05 작성, 호스트 확인 대기)
+### 5단계 DB (`stage5/install-db.sh`, 2026-12-05 설치·확인 통과)
 | 항목 | 값 |
 |---|---|
 | DB·role | Postgres DB `windfc`, 소유·쓰기 role `windfc`(파이프라인), 읽기 role `windfc_ro`(Grafana). 비밀번호 `/etc/mlops/windfc.env`(root 600, 처음에만 생성) |
@@ -537,6 +537,7 @@
 - 7단계 진단 컬럼(터빈 실측 풍속, ERA5)은 7단계에서 추가한다
 - 파이프라인이 쓰는 Postgres 드라이버(psycopg)는 이 DB에 쓰는 코드를 넣을 때 windfc 이미지에 추가한다
 - **확인 (`stage5/verify-db.sh`)**: ① 테이블 4개, 소유자 `windfc` ② `windfc`로 비밀번호 접속: 시간대 UTC, 같은 키 upsert가 덮어씀(트랜잭션을 되돌려 데이터는 남기지 않음) ③ `windfc_ro`: 읽기 가능, 쓰기 거부(permission denied) ④ `airflow` 네임스페이스 파드에서 Secret `windfc-db`로 접속 (이미지는 1단계의 `localhost:5000/smoke/postgres:17`)
+- 호스트 (2026-12-05): `install-db.sh` → `verify-db.sh` ①~④ 통과 (파드 접속 결과 `windfc|0`)
 - 로컬 확인 (PostgreSQL 16, podman·k3s 대역 스크립트): install 두 번 실행(재실행 안전) 후 ①~③ 통과, ④ 파드 매니페스트 파싱·명령 실행 확인. 음성 대조: 시간대를 바꾸거나 읽기 role에 INSERT를 주면 해당 검사가 실패. 읽기 role이 나중에 만든 테이블도 읽음
 
 ---
