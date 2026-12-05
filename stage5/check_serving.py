@@ -4,13 +4,13 @@
   reset             DB의 예측·실측·대결을 비우고 등록 모델 windfc-lgbm을 지운다
 
 check 항목 (계획서 5장 "5단계 설계 결정" 검증. 판단에 미래 데이터가 쓰이지 않았는지를 본다)
- 1) 완전성: 실측 = 적재한 날(2017-12-31 ~ 2018-12-31) × 8구간 (첫 틱 2017-12-31은 SCADA가 없어 n_obs = 0), champion 예측 04-01 ~ 12-31 × 8구간 (SCADA 없는 날 포함), 3월까지 예측 없음
+ 1) 완전성: 실측 = 적재한 날(2017-12-31 ~ 2018-12-31) × 8구간 (첫 틱 2017-12-31은 SCADA가 없어 n_obs = 0), champion 예측 09-01 ~ 12-31 × 8구간 (SCADA 없는 날 포함), 8월까지 예측 없음
  2) 시점 누수: 모든 예측이 대상일 전날 틱에 그날 12 UTC GFS로 만들어졌고, 예측한 모델의 학습 기준일(until) ≤ 대상일
     대결의 센 날 ≤ 판단 틱
  3) 재현: 날짜별 오차·승자·센 날을 DB의 예측·실측으로 다시 계산 = 기록, 승격 규칙(7일 중 4승)을 다시 적용 = 결과,
     결과로 다시 만든 champion 이력 = 매일 champion 예측의 모델 버전, challenger 예측은 대결 기간에만, MLflow alias·태그 = DB
  4) 예측 재계산: 버전마다 MLflow에서 모델·곡선을 받아 GFS 원본으로 다시 예측 = DB (LightGBM, 기준선)
- 5) 정답: 4월 champion(v1 = 1~3월 학습) 예측 = 정답 expanding 4월 (LightGBM, GFS+풍향 곡선)
+ 5) 정답: 9월 champion(1~8월 학습, until 2018-09-01) 예측 = 정답 expanding 9월 (LightGBM, GFS+풍향 곡선)
  6) 실측 = 마지막 학습 테이블(train/2019-01-01/table_3h.csv)의 같은 구간
 """
 import csv
@@ -25,7 +25,7 @@ from windfc import baseline, db, model, registry, serving, table
 from windfc.common import CAP_KW
 from windfc.store import Store
 
-GO_LIVE, LAST = pd.Timestamp("2018-04-01"), pd.Timestamp("2018-12-31")
+GO_LIVE, LAST = pd.Timestamp("2018-09-01"), pd.Timestamp("2018-12-31")  # 운영 시작 (계획서 5장)
 fail = 0
 
 
@@ -127,7 +127,7 @@ check(not rec_bad, f"대결 날짜별 {len(td)}건: DB의 예측·실측으로 �
       f"다시 계산과 다른 날: {rec_bad[:5]}")
 
 # 대결 결과·champion 이력을 규칙으로 다시 만든다
-champ_from = {GO_LIVE: registry.version_by_until("2018-04-01")}  # 운영 시작: 사람이 지정한 v1
+champ_from = {GO_LIVE: registry.version_by_until(f"{GO_LIVE:%Y-%m-%d}")}  # 운영 시작: 사람이 지정한 1~8월 모델
 rule_bad, starts = [], {}
 for r in tr.itertuples():
     v = r.challenger_version
@@ -194,17 +194,17 @@ for v, g in f.groupby("model_version"):
 check(re_bad == 0, f"예측 {len(f)}행: 버전별 모델·곡선으로 GFS 원본에서 다시 예측 = DB (LightGBM, 기준선)",
       f"다른 값 {re_bad}개")
 
-# ---------- 5) 정답 4월 (v1 = 정답 expanding의 4월 모델)
+# ---------- 5) 정답 9월 (첫 champion = 정답 expanding의 9월 모델)
 ref = pd.DataFrame(list(csv.DictReader(open(sys.argv[2]))))
-ref = ref[(ref.scheme == "expanding") & (ref.month == "4")]
+ref = ref[(ref.scheme == "expanding") & (ref.month == str(GO_LIVE.month))]
 ref["t"] = pd.to_datetime(ref.t)
-apr = cf[cf.date.dt.month == 4].merge(ref, on="t")
+m1 = cf[cf.date.dt.month == GO_LIVE.month].merge(ref, on="t")
 fl = lambda s: pd.to_numeric(s.replace("", np.nan))  # noqa: E731
-same_l = (apr.pred_kw.to_numpy() == fl(apr.p_lgbm).to_numpy()).all()
-b1, b2 = apr.base_kw.to_numpy(dtype=float), fl(apr.p_gfs_curve_dir).to_numpy()
+same_l = (m1.pred_kw.to_numpy() == fl(m1.p_lgbm).to_numpy()).all()
+b1, b2 = m1.base_kw.to_numpy(dtype=float), fl(m1.p_gfs_curve_dir).to_numpy()
 same_b = ((b1 == b2) | (np.isnan(b1) & np.isnan(b2))).all()
-check(len(apr) == 240 and same_l and same_b, f"4월 champion 예측 {len(apr)}구간 = 정답 expanding 4월 (LightGBM, GFS+풍향 곡선)",
-      f"{len(apr)}구간, LightGBM 같음 {same_l}, 기준선 같음 {same_b}")
+check(len(m1) == 240 and same_l and same_b, f"9월 champion 예측 {len(m1)}구간 = 정답 expanding 9월 (LightGBM, GFS+풍향 곡선)",
+      f"{len(m1)}구간, LightGBM 같음 {same_l}, 기준선 같음 {same_b}")
 
 # ---------- 6) 실측 = 마지막 학습 테이블
 t = table.read(io.BytesIO(st.get("train/2019-01-01/table_3h.csv")))
@@ -217,6 +217,6 @@ check(exp_a.to_csv(index=False) == got_a.to_csv(index=False), f"2018년 실측 {
 d = cf.merge(a[a.valid][["t", "actual_kw"]], on="t")
 for name, col in [("champion LightGBM", "pred_kw"), ("champion 기준선", "base_kw")]:
     e = ((d[col] - d.actual_kw) / CAP_KW).abs()
-    print(f"참고  4~12월 {name} NMAE {e.mean() * 100:.2f}% ({e.notna().sum()}구간)")
+    print(f"참고  9~12월 {name} NMAE {e.mean() * 100:.2f}% ({e.notna().sum()}구간)")
 print(f"참고  정답 expanding(매월 무조건 교체) LightGBM: 계획서 7장 (실제 데이터 16.36%)")
 sys.exit(fail)

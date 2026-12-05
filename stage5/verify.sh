@@ -3,11 +3,11 @@
 #   stage5/verify.sh --reset   이전 재생 결과(S3 파이프라인 데이터, 등록 모델, DB 예측·실측·대결)를 지우고 처음부터
 #   stage5/verify.sh           이어서 (끝난 단계는 건너뛰고 확인만)
 # 시나리오 (계획서 5장 "5단계 설계 결정")
-#  1) 운영 전: windfc_feed 91틱(2017-12-31 ~ 2018-03-31) → 파이프라인이 묶음 적재, 3/31 틱에 v1(1~3월) 학습·등록
-#  2) 운영 시작: 이 스크립트가 사람 역할로 v1을 champion으로 지정 → 파이프라인 실행 1번 → 4/1 예측
+#  1) 운영 전: windfc_feed 244틱(2017-12-31 ~ 2018-08-31) → 파이프라인이 묶음 적재, 월말마다 학습·등록(대결 없음), 8/31 틱에 1~8월 모델
+#  2) 운영 시작: 이 스크립트가 사람 역할로 1~8월 모델(until 2018-09-01)을 champion으로 지정 → 파이프라인 실행 1번 → 9/1 예측
 #  3) 운영: windfc_feed 나머지 → 파이프라인이 하루에 한 번씩 실행 (실측·대결 채점·승격, 월말 학습, 다음 날 예측)
-#  4) check_serving.py: 완전성, 시점 누수, 대결·승격 재현, 예측 재계산, 4월 = 정답, 실측 = 학습 테이블
-# 운영 구간은 실행 275번이라 오래 걸린다 (진행 상황과 하루당 시간을 1분마다 출력).
+#  4) check_serving.py: 완전성, 시점 누수, 대결·승격 재현, 예측 재계산, 9월 = 정답, 실측 = 학습 테이블
+# 운영 구간은 실행 122번이라 오래 걸린다 (진행 상황과 하루당 시간을 1분마다 출력).
 set -euo pipefail
 WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.5.0}
 S5="$(cd "$(dirname "$0")" && pwd)"
@@ -79,30 +79,30 @@ wait_for() {
   die "$desc: ${limit}분 안에 끝나지 않음"
 }
 
-# 1. 운영 전 (2017-12-31 ~ 2018-03-31 묶음 적재, v1 학습)
-phase1_done() { [[ $(state_of state/ingest.json last_date) > 2018-03-30 && $(state_of state/train.json last_until) > 2018-03-31 && $(active) == 0 ]]; }
+# 1. 운영 전 (2017-12-31 ~ 2018-08-31 묶음 적재, 월말 학습)
+phase1_done() { [[ $(state_of state/ingest.json last_date) > 2018-08-30 && $(state_of state/train.json last_until) > 2018-08-31 && $(active) == 0 ]]; }
 if ! has_key landing/2017-12-31/manifest.json; then
-  log "windfc_feed 실행 (91틱: 2017-12-31 ~ 2018-03-31)"
-  af airflow dags trigger windfc_feed -c '{"days": 91}' >/dev/null
+  log "windfc_feed 실행 (244틱: 2017-12-31 ~ 2018-08-31)"
+  af airflow dags trigger windfc_feed -c '{"days": 244}' >/dev/null
 fi
-phase1_done || wait_for "운영 전 적재·v1 학습 대기" 60 phase1_done
+phase1_done || wait_for "운영 전 적재·학습 대기" 120 phase1_done
 pass "운영 전: 적재 $(state_of state/ingest.json last_date), 학습 기준일 $(state_of state/train.json last_until)"
 
-# 2. 운영 시작: 사람 역할로 v1(until 2018-04-01)을 champion으로 지정하고 파이프라인을 한 번 실행 → 4/1 예측
-golive_done() { [[ $(wdb "SELECT count(*) FROM forecast WHERE role = 'champion' AND target_time < '2018-04-02'") == 8 && $(active) == 0 ]]; }
+# 2. 운영 시작: 사람 역할로 1~8월 모델(until 2018-09-01)을 champion으로 지정하고 파이프라인을 한 번 실행 → 9/1 예측
+golive_done() { [[ $(wdb "SELECT count(*) FROM forecast WHERE role = 'champion' AND target_time < '2018-09-02'") == 8 && $(active) == 0 ]]; }
 if [[ -z $(champion_now) ]]; then
-  windfc_run "$WINDFC_IMAGE" champion --until 2018-04-01 --reason "운영 시작 (stage5/verify.sh가 사람 역할)"
+  windfc_run "$WINDFC_IMAGE" champion --until 2018-09-01 --reason "운영 시작 (stage5/verify.sh가 사람 역할)"
 fi
 if ! golive_done; then
   [[ $(active) == 0 ]] && af airflow dags trigger windfc_pipeline >/dev/null
-  wait_for "운영 시작: 4/1 예측 대기" 15 golive_done
+  wait_for "운영 시작: 9/1 예측 대기" 15 golive_done
 fi
-pass "운영 시작: champion v$(champion_now), 4/1 예측 8구간"
+pass "운영 시작: champion v$(champion_now), 9/1 예측 8구간"
 
 # 3. 운영 (나머지 틱, 하루에 한 번씩)
 phase3_done() { [[ $(state_of state/ingest.json last_date) == 2018-12-31 && $(state_of state/train.json last_until) == 2019-01-01 && $(active) == 0 ]]; }
-if ! has_key landing/2018-04-01/manifest.json; then
-  log "windfc_feed 실행 (나머지 틱: 2018-04-01 ~ 2018-12-31)"
+if ! has_key landing/2018-09-01/manifest.json; then
+  log "windfc_feed 실행 (나머지 틱: 2018-09-01 ~ 2018-12-31)"
   af airflow dags trigger windfc_feed -c '{"days": 366}' >/dev/null
 fi
 phase3_done || wait_for "운영 구간 재생 대기" "$TIMEOUT_MIN" phase3_done
