@@ -600,6 +600,7 @@
 - **대가**: 학습 없는 날 UI에는 `tick` 태스크 하나 (단계별 출력은 로그). Airflow 설정에 LocalExecutor가 없으면 DAG가 import 오류 → **Helm 설정을 먼저 바꾸고 DAG를 머지**
 - **예상**: 하루 15~25초 (호스트에서 다시 측정). 운영 구간 122틱 × 30초 ≈ 1시간 (`stage5/verify.sh`의 `FEED_INTERVAL`, 기본 30)
 - **로컬 확인**: Airflow 3.2.2 `dag.test()`로 DAG 실행 로직을 그대로 돌리고 windfc 파드만 로컬 프로세스로 바꿈. 운영 전(244틱 한 번에 → tick이 학습할 월말 판단, 학습 경로에서 forecast는 학습 뒤), 운영 시작(tick이 9/1 예측, 학습 태스크 건너뜀), 간격 공급(3틱·6초: 1틱 보내고 약 7초 뒤 `{"days": 2, "interval": 6}`로 다시 실행), executor 설정에 LocalExecutor가 없으면 DAG import 오류
+  - 같은 방식으로 1년 재생(운영 구간은 하루마다 `windfc_feed` 1틱 → `windfc_pipeline` 1번): 월말 운영 중 학습(9/30 틱: tick이 실측·채점 → 학습·등록·대결 시작 → forecast) 포함, `check_serving.py` 전 항목 통과. 예측·대결·champion 이력이 로컬 재생 ③과 같다
 
 ---
 
