@@ -4,7 +4,7 @@
   reset             DB의 예측·실측·대결을 비우고 등록 모델 windfc-lgbm을 지운다
 
 check 항목 (계획서 5장 "5단계 설계 결정" 검증. 판단에 미래 데이터가 쓰이지 않았는지를 본다)
- 1) 완전성: 실측 2018-01-01 ~ 12-31 × 8구간, champion 예측 04-01 ~ 12-31 × 8구간 (SCADA 없는 날 포함), 3월까지 예측 없음
+ 1) 완전성: 실측 = 적재한 날(2017-12-31 ~ 2018-12-31) × 8구간 (첫 틱 2017-12-31은 SCADA가 없어 n_obs = 0), champion 예측 04-01 ~ 12-31 × 8구간 (SCADA 없는 날 포함), 3월까지 예측 없음
  2) 시점 누수: 모든 예측이 대상일 전날 틱에 그날 12 UTC GFS로 만들어졌고, 예측한 모델의 학습 기준일(until) ≤ 대상일
     대결의 센 날 ≤ 판단 틱
  3) 재현: 날짜별 오차·승자·센 날을 DB의 예측·실측으로 다시 계산 = 기록, 승격 규칙(7일 중 4승)을 다시 적용 = 결과,
@@ -84,9 +84,11 @@ versions = {int(v.version): v for v in client.search_model_versions(f"name='{reg
 until = {k: pd.Timestamp(v.tags["until"]) for k, v in versions.items()}
 
 # ---------- 1) 완전성
-days = pd.date_range("2018-01-01", LAST)
-check(len(a) == len(days) * 8 and set(a.t.dt.normalize()) == set(days),
-      f"실측 {len(a)}행 = 365일 × 8구간 (SCADA 없는 구간 {int((a.n_obs == 0).sum())}개 포함)", f"실측 {len(a)}행")
+days = pd.date_range("2017-12-31", LAST)
+first = a[a.t < "2018-01-01"]
+check(len(a) == len(days) * 8 and set(a.t.dt.normalize()) == set(days) and (first.n_obs == 0).all(),
+      f"실측 {len(a)}행 = 적재한 {len(days)}일 × 8구간 (첫 틱 2017-12-31은 SCADA 없음, SCADA 없는 구간 {int((a.n_obs == 0).sum())}개 포함)",
+      f"실측 {len(a)}행, 2017-12-31 n_obs {first.n_obs.tolist()}")
 cf = f[f.role == "champion"]
 want = pd.date_range(GO_LIVE, LAST)
 check(len(cf) == len(want) * 8 and set(cf.date) == set(want) and f.date.min() == GO_LIVE,
@@ -207,8 +209,8 @@ check(len(apr) == 240 and same_l and same_b, f"4월 champion 예측 {len(apr)}�
 # ---------- 6) 실측 = 마지막 학습 테이블
 t = table.read(io.BytesIO(st.get("train/2019-01-01/table_3h.csv")))
 exp_a = t[["t", "target", "n_obs", "valid", "abnormal"]].rename(columns={"target": "actual_kw"}).reset_index(drop=True)
-got_a = a[["t", "actual_kw", "n_obs", "valid", "abnormal"]].reset_index(drop=True)
-check(exp_a.to_csv(index=False) == got_a.to_csv(index=False), f"실측 {len(a)}행 = 마지막 학습 테이블의 같은 구간",
+got_a = a[a.t >= "2018-01-01"][["t", "actual_kw", "n_obs", "valid", "abnormal"]].reset_index(drop=True)
+check(exp_a.to_csv(index=False) == got_a.to_csv(index=False), f"2018년 실측 {len(got_a)}행 = 마지막 학습 테이블",
       "실측이 학습 테이블과 다름")
 
 # ---------- 참고: 운영 성적 (합격 기준 아님)
