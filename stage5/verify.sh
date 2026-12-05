@@ -51,8 +51,10 @@ podman image exists "$WINDFC_IMAGE" || die "$WINDFC_IMAGE 이미지가 없습니
 kubectl -n "$NS" get secret windfc-db >/dev/null || die "Secret $NS/windfc-db 가 없습니다 (stage5/install-db.sh)"
 errs=$(psql_q "SELECT filename || ': ' || left(stacktrace, 300) FROM import_error")
 [[ -z $errs ]] || { echo "$errs"; die "DAG import 오류"; }
-af airflow tasks list windfc_pipeline 2>/dev/null | grep -qx forecast \
-  || die "windfc_pipeline에 forecast 태스크가 없습니다 (5단계 DAG가 main에 머지돼 git-sync로 들어왔는지 확인)"
+# dag-processor가 마지막으로 파싱한 DAG 소스 (스케줄러 컨테이너에는 DAG 폴더가 없을 수 있어 메타DB로 본다)
+src=$(psql_q "SELECT source_code FROM dag_code WHERE dag_id = 'windfc_pipeline' ORDER BY last_updated DESC LIMIT 1")
+[[ $src == *'windfc_pod("forecast"'* ]] \
+  || die "windfc_pipeline에 forecast 태스크가 없습니다 (5단계 DAG가 main에 머지돼 git-sync·dag-processor에 반영됐는지 확인)"
 pass "5단계 DAG (windfc_pipeline: ingest → daily → 학습 → forecast), 이미지 $WINDFC_IMAGE"
 if [[ ${1:-} == --reset ]]; then
   [[ $(active) == 0 ]] || die "실행 중인 windfc DAG가 있어 지우지 않습니다"
