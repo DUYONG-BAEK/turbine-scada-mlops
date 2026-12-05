@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 4단계 Airflow 설치 확인. 호스트에서 root로 실행 (install.sh 다음, dags/를 GitHub에 푸시한 뒤).
-#  1) Airflow 구성 요소가 모두 준비됨, 이미지에 필요한 provider(amazon, cncf.kubernetes)가 있음
+#  1) Airflow 구성 요소가 모두 준비됨, 이미지에 필요한 provider(amazon, cncf.kubernetes)가 있음,
+#     executor에 LocalExecutor, 스케줄러에 DAG 폴더 (2026-12-05)
 #  2) git-sync로 받은 windfc_smoke DAG가 메타DB에 등록됨 (import 오류 없음)
 #  3) windfc_smoke 실행 성공: 워커 파드 → windfc 파드(KubernetesPodOperator) → S3 쓰기·읽기, MLflow 응답
 #  4) 태스크 로그가 s3://airflow-logs 에 올라감 (원격 로깅), 파이프라인 원본이 s3://windfc/source/ 에 있음
@@ -20,6 +21,11 @@ ok "구성 요소: $(kubectl -n "$NS" get deploy,sts -o name | sed 's|.*/||' | t
 ver=$(af python -c 'import airflow, airflow.providers.amazon, airflow.providers.cncf.kubernetes; print(airflow.__version__)') \
   || die "Airflow 이미지에 amazon·cncf.kubernetes provider가 없습니다"
 ok "Airflow $ver, provider amazon·cncf.kubernetes 있음"
+exe=$(af airflow config get-value core executor)
+[[ $exe == *LocalExecutor* ]] || die "executor에 LocalExecutor가 없습니다 ($exe). values.yaml을 적용했는지 (install.sh)"
+dags=$(af airflow config get-value core dags_folder)
+af test -f "$dags/windfc_smoke.py" || die "스케줄러 컨테이너에 DAG 폴더($dags)가 없습니다 (LocalExecutor 태스크가 DAG를 읽지 못함)"
+ok "executor $exe, 스케줄러에 DAG 폴더 $dags (windfc DAG 태스크는 LocalExecutor)"
 
 # 2. DAG 등록 (git-sync 30초 + DAG 파일 탐색 30초 주기)
 log "DAG $DAG_ID 등록 대기"
