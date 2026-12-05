@@ -1,25 +1,27 @@
 """파이프라인 DAG: 수집 → 검증 → 실측·대결 → 학습 → 평가 → 등록 → 예측 (계획서 6장 4·5단계).
 
 공급기가 보낸 LANDING Asset 이벤트로 실행된다. 틱 X(X일이 끝난 시점) 기준 순서 (계획서 5장 "5단계 설계 결정"):
-1. ingest: 미처리 날짜를 날짜 순서대로 검증·적재. 학습할 월말(FIRST_TRAIN부터)에서 멈추고 결과(processed, train_until 등)를 XCom으로.
-   champion이 있으면(운영 중) 한 번에 하루만 → 실행 1번 = 1일
-2. daily: 적재한 날의 실측 8구간 → DB, 7일 대결 채점·승격 (학습보다 먼저: 월말 X일은 지난 대결에 속함)
-3. 학습할 달이면: prepare(병합·테이블) → train(모델 + 기준선 곡선) → register(MLflow challenger, champion이 있으면 대결 시작)
-   → evaluate_prev(직전 버전의 지난달 성적). 아니면 학습 태스크들은 건너뛴다
-4. forecast: 마지막 적재일의 GFS 회차로 다음 날 예측 (champion, 대결 중이면 challenger) → DB. 학습을 건너뛰어도 실행
-5. 남은 날짜가 있으면 이 DAG를 다시 실행한다. 학습·예측이 실패하면 다시 실행하지 않는다
+1. tick (windfc 파드 하나): ingest → daily → 학습할 달이 아니면 forecast. 결과(processed, train_until 등)를 XCom으로
+   - ingest: 미처리 날짜를 날짜 순서대로 검증·적재. 학습할 월말(FIRST_TRAIN부터)에서 멈춘다.
+     champion이 있으면(운영 중) 한 번에 하루만 → 실행 1번 = 1일
+   - daily: 적재한 날의 실측 8구간 → DB, 7일 대결 채점·승격 (학습보다 먼저: 월말 X일은 지난 대결에 속함)
+   - forecast: 마지막 적재일의 GFS 회차로 다음 날 예측 (champion, 대결 중이면 challenger) → DB
+2. 학습할 달이면: prepare(병합·테이블) → train(모델 + 기준선 곡선) → register(MLflow challenger, champion이 있으면 대결 시작)
+   → evaluate_prev(직전 버전의 지난달 성적) → forecast(새 challenger 포함). 아니면 이 태스크들은 건너뛴다
+3. 남은 날짜가 있으면 이 DAG를 다시 실행한다. 학습·예측이 실패하면 다시 실행하지 않는다
 max_active_runs=1: 실행이 겹치지 않고 다음 실행은 앞 실행이 끝난 뒤에 시작한다.
+속도 (계획서 5장 "재생 속도"): 학습이 없는 날은 windfc 파드 하나. 태스크는 LocalExecutor(스케줄러 안)에서 실행해
+태스크마다 워커 파드를 띄우지 않는다. windfc 작업은 여전히 KubernetesPodOperator의 windfc 파드에서 돈다.
 """
 from datetime import datetime
 
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import DAG, task
 
-from windfc_tasks import LANDING, windfc_pod
+from windfc_tasks import LANDING, LOCAL, windfc_pod
 
 DAG_ID = "windfc_pipeline"
-U = "{{ ti.xcom_pull(task_ids='ingest')['train_until'] }}"  # 학습 기준일 (YYYY-MM-DD)
-DAYS = "{{ ti.xcom_pull(task_ids='ingest')['processed'] | join(',') }}"  # 이번에 적재한 날짜들
+U = "{{ ti.xcom_pull(task_ids='tick')['train_until'] }}"  # 학습 기준일 (YYYY-MM-DD)
 TABLE = f"train/{U}/table_3h.csv"                           # prepare가 올린 테이블
 MODEL = f"train/{U}/lgbm.txt"                               # train이 올린 모델 파일
 CURVE = f"train/{U}/curve.json"                             # train이 올린 기준선 곡선 (모델과 같은 학습 행)
@@ -32,11 +34,11 @@ with DAG(
     catchup=False,
     is_paused_upon_creation=False,
     max_active_runs=1,
+    default_args={"executor": LOCAL},
     tags=["windfc"],
 ):
-    ingest = windfc_pod("ingest", ["ingest", "--stop-at-month-end", "--one-day-if-champion", "--first-train", FIRST_TRAIN,
-                                   "--result", "/airflow/xcom/return.json"], do_xcom_push=True)
-    daily = windfc_pod("daily", ["daily", "--days", DAYS])
+    tick = windfc_pod("tick", ["tick", "--stop-at-month-end", "--one-day-if-champion", "--first-train", FIRST_TRAIN,
+                               "--result", "/airflow/xcom/return.json"], do_xcom_push=True)
 
     @task.short_circuit(ignore_downstream_trigger_rules=False)
     def has_training(result: dict) -> bool:
@@ -54,8 +56,8 @@ with DAG(
     evaluate_prev = windfc_pod("evaluate_prev", [
         "--get", f"{TABLE}=archive/table_3h.csv", "--", "evaluate-prev", "--until", U], s3run=True)
 
-    # 학습을 건너뛰어도(상류 skipped) 실행, 학습이 실패하면 실행하지 않음
-    forecast = windfc_pod("forecast", ["forecast"], trigger_rule="none_failed")
+    # 학습한 날만 (학습이 없는 날은 tick이 예측한다)
+    forecast = windfc_pod("forecast", ["forecast"])
 
     @task.short_circuit(trigger_rule="none_failed")
     def has_more(result: dict) -> bool:
@@ -64,6 +66,6 @@ with DAG(
 
     again = TriggerDagRunOperator(task_id="run_again", trigger_dag_id=DAG_ID, logical_date=None)
 
-    result = ingest.output  # ingest가 /airflow/xcom/return.json에 쓴 JSON
-    ingest >> daily >> has_training(result) >> prepare >> train >> register >> evaluate_prev >> forecast
+    result = tick.output  # tick이 /airflow/xcom/return.json에 쓴 JSON
+    tick >> has_training(result) >> prepare >> train >> register >> evaluate_prev >> forecast
     forecast >> has_more(result) >> again

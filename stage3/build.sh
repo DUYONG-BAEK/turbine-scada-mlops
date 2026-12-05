@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-IMAGE=${IMAGE:-localhost:5000/windfc:0.5.1}
+IMAGE=${IMAGE:-localhost:5000/windfc:0.5.2}
 
 podman build -t "$IMAGE" -f Containerfile .
 podman push "$IMAGE"

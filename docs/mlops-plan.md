@@ -6,7 +6,7 @@
 > 수정: 2026-12-04 windfc 0.3.0 작성·검증, Airflow 설치·확인, 4단계 DAG 작성 / 4단계 완료 (5·6장)
 > 수정: 2026-12-04 4단계 사전 결정: git·git-sync, 월 1회 재학습, 데이터 저장 위치와 근거, 재생 규칙, 데이터 공급(manifest), 처리 단위, 검증 실패 동작, 평가·등록 범위, 정답 비교, 설치 결정, 4단계 완료 기준 (5·6·7장)
 > 수정: 2026-12-04 5단계 사전 결정: 운영 시작 4/1(첫 champion 수동 지정), 4/1부터 하루 1회 실행, 7일 대결 승격 규칙(6단계에서 앞당김), 기준선 = champion의 학습 데이터, API·Postgres·Grafana 범위, 시점 기준 검증 (5·6장) / windfc 0.4.0 작성·검증 (2026-12-05 호스트 통과, 5장) / 5단계 DB 설치·확인 (2026-12-05 호스트 통과, 5장)
-> 수정: 2026-12-05 windfc 0.5.0 + 5단계 DAG 작성, 로컬 재생 확인 (틱 순서를 대결 채점 → 학습으로 수정, 5장) / 운영 시작을 4/1 → 9/1로 변경 (재생 시간 단축, 5장) / 운영 전 학습 없음(첫 학습 = 1~8월), windfc 0.5.1 `--first-train` (5장)
+> 수정: 2026-12-05 windfc 0.5.0 + 5단계 DAG 작성, 로컬 재생 확인 (틱 순서를 대결 채점 → 학습으로 수정, 5장) / 운영 시작을 4/1 → 9/1로 변경 (재생 시간 단축, 5장) / 운영 전 학습 없음(첫 학습 = 1~8월), windfc 0.5.1 `--first-train` (5장) / 재생 속도: 하루 2분 측정 → tick·LocalExecutor·간격 공급, windfc 0.5.2 (5장)
 > 목적: GS풍력발전 ML 엔지니어(MLOps) 포지션 대비 학습 + AWS 없이 오픈소스로 MLOps 스택을 직접 조립해 보기
 > 환경: Rocky Linux 9 / 16코어 / 64GB RAM
 
@@ -559,7 +559,7 @@
 | `ingest --one-day-if-champion` | champion이 있으면(운영 중) 한 번에 하루만 적재 → 실행 1번 = 1일 |
 | `ingest --first-train D` (0.5.1) | 학습 기준일이 D 전인 월말은 멈추지도 학습하지도 않는다. DAG는 `FIRST_TRAIN = "2018-09-01"` |
 
-- **DAG**: `ingest → daily → has_training → prepare → train → register → evaluate_prev → forecast → has_more → 다시 실행`. 학습이 없는 날은 학습 태스크만 건너뛰고 `forecast`는 실행된다(`none_failed`). 파드는 Secret `windfc-env`(S3·MLflow)와 `windfc-db`(DB)를 모두 받는다. 이미지 `windfc:0.5.0`
+- **DAG** (0.5.2에서 ingest·daily·forecast를 `tick` 하나로 바꿈, 아래 "재생 속도"): `ingest → daily → has_training → prepare → train → register → evaluate_prev → forecast → has_more → 다시 실행`. 학습이 없는 날은 학습 태스크만 건너뛰고 `forecast`는 실행된다(`none_failed`). 파드는 Secret `windfc-env`(S3·MLflow)와 `windfc-db`(DB)를 모두 받는다. 이미지 `windfc:0.5.0`
 - **실측**: 학습 테이블과 같은 함수(`table.scada_blocks`)로 하루치 SCADA만 집계한다. 처음에는 1년 테이블과 77구간에서 소수 넷째 자리가 1 달랐다. 원인은 pandas 그룹 평균이 컬럼에 NaN이 있을 때와 없을 때 다른 합산 경로를 써서 마지막 비트가 다른 것. 1년 테이블에는 항상 NaN이 있으므로 하루치에도 다음 날 00:00 빈 슬롯(NaN)을 하나 붙여 같은 경로를 타게 했다 → 2,920구간 모두 같음. `stage3/tests/test_serving.py`가 가짜 데이터(하루 전체·일부 누락 포함)로 확인한다
 - **채점**: 그날 실측 valid 8구간이 모두 있어야 센다. 양쪽 예측을 `target_time` 순서로 더해(합산 순서 고정) NMAE = 평균 |예측−실측| / 3,600 × 100. challenger 예측의 모델 버전이 대결 버전과 다르면 오류. champion 쪽 버전은 확인하지 않는다 (대결 중 수동 롤백 허용)
 - **`stage5/check_serving.py`** (재생 후 확인, DAG 밖): ① 완전성: 실측 = 적재한 366일 × 8구간 (첫 틱 2017-12-31은 SCADA가 없어 `n_obs` = 0), champion 예측 9/1~12/31 매일 8구간, 운영 전 예측 없음 ② 운영 전 학습 없음(모든 버전의 학습 기준일 ≥ 9/1), 시점 누수: 예측 틱 = 대상일 전날, GFS 회차 = 틱 12 UTC, 예측 모델의 학습 기준일 ≤ 대상일, 대결에 쓴 날 ≤ 판단 틱 ③ 재현: DB 예측·실측으로 날짜별 NMAE·승자를 다시 계산, 규칙(7일·4승·superseded)을 다시 적용한 결과 = `trial`·MLflow 태그, 승격 이력대로 매일 champion 버전이 바뀌었는지, 현재 alias, challenger 예측은 대결 기간에만 ④ 예측 재계산: 버전별 MLflow 모델·곡선과 GFS 원본으로 다시 예측한 값 = DB ⑤ 9월 champion(v6) LightGBM·기준선 = 정답 expanding 9월 ⑥ 2018년 실측 2,920구간 = 마지막 학습 테이블. 끝에 참고로 기간별 NMAE를 출력한다 (운영 규칙 선택에는 쓰지 않음)
@@ -579,6 +579,28 @@
   - `check_serving.py` 전 항목 통과 (운영 전 학습 없음 포함). 예측값·NMAE는 ②와 같다 (학습은 매번 그 시점까지의 데이터로 새로 하므로 운영 전 학습 유무와 무관)
 - **호스트 1차 시도 (2026-12-05, 중단)**: 0.5.0 + 운영 전 월말 학습으로 시작했다가 시나리오를 바꾸려고 멈춤. 사전 확인의 `airflow tasks list`가 스케줄러 컨테이너에서 실패해 메타DB(`dag_code`) 확인으로 바꿈
 - **호스트 검증 (남음)**: `stage3/build.sh`(0.5.1) → `stage3/verify.sh` 회귀 → PR 머지(git-sync가 DAG 반영) → `stage5/verify.sh --reset`
+
+### 재생 속도 (2026-12-05 결정, windfc 0.5.2)
+재생은 실제 운영이 아니라 시나리오의 하루를 일정한 간격으로 흘려보내는 것이므로, **하루 처리 시간 = 틱 간격의 하한**이다. 목표는 틱 간격 20~30초.
+
+**측정 (호스트, 0.5.1 DAG, 학습 없는 날)**: 하루 약 2분. 계산은 몇 초이고 나머지는 기동 비용
+
+| 태스크 | 대기 (KubernetesExecutor 워커 파드 기동) | 실행 |
+|---|---|---|
+| ingest·daily·forecast | 9초 × 3 | 12~13초 × 3 (windfc 파드 기동 + 계산) |
+| has_training·has_more·run_again | 9초 × 3 | 7초 × 3 (Airflow 태스크 기동만) |
+
+| 변경 | 내용 | 줄어드는 것 |
+|---|---|---|
+| ① LocalExecutor | Airflow executor를 `KubernetesExecutor,LocalExecutor`로 두고 windfc DAG 태스크만 LocalExecutor(스케줄러 안)에서 실행. windfc 작업은 여전히 KubernetesPodOperator의 windfc 파드에서 돈다. 차트는 Local이 있으면 스케줄러에 git-sync·DAG 폴더를 붙이고, `workers.persistence`를 꺼서 스케줄러를 Deployment로 유지 (`stage4/values.yaml`) | 태스크마다 워커 파드 대기 9초 |
+| ② `windfc tick` (0.5.2) | 학습이 없는 날은 적재 → 실측·대결 → 다음 날 예측을 windfc 파드 하나로. 학습하는 월말은 지금처럼 prepare → train → register → evaluate_prev → forecast 태스크 (UI에서 학습 단계가 보이게) | windfc 파드 3개 → 1개 |
+| ③ 간격 공급 | `windfc_feed`의 `interval`(초) > 0이면 실행 1번에 하루치만 보내고, 실행 시작부터 interval초 뒤 남은 틱 수로 자신을 다시 실행 | 틱을 시나리오 시간처럼 일정 간격으로 |
+
+- **유지한 것**: 실행 1번 = 하루 (처음 결정 A). 밀린 날을 한 실행에서 여러 날 처리하는 방식(④)은 쓰지 않았다 (실행과 하루의 대응, UI 단위 유지)
+- **대가**: 학습 없는 날 UI에는 `tick` 태스크 하나 (단계별 출력은 로그). Airflow 설정에 LocalExecutor가 없으면 DAG가 import 오류 → **Helm 설정을 먼저 바꾸고 DAG를 머지**
+- **예상**: 하루 15~25초 (호스트에서 다시 측정). 운영 구간 122틱 × 30초 ≈ 1시간 (`stage5/verify.sh`의 `FEED_INTERVAL`, 기본 30)
+- **로컬 확인**: Airflow 3.2.2 `dag.test()`로 DAG 실행 로직을 그대로 돌리고 windfc 파드만 로컬 프로세스로 바꿈. 운영 전(244틱 한 번에 → tick이 학습할 월말 판단, 학습 경로에서 forecast는 학습 뒤), 운영 시작(tick이 9/1 예측, 학습 태스크 건너뜀), 간격 공급(3틱·6초: 1틱 보내고 약 7초 뒤 `{"days": 2, "interval": 6}`로 다시 실행), executor 설정에 LocalExecutor가 없으면 DAG import 오류
+  - 같은 방식으로 1년 재생(운영 구간은 하루마다 `windfc_feed` 1틱 → `windfc_pipeline` 1번): 월말 운영 중 학습(9/30 틱: tick이 실측·채점 → 학습·등록·대결 시작 → forecast) 포함, `check_serving.py` 전 항목 통과. 예측·대결·champion 이력이 로컬 재생 ③과 같다
 
 ---
 

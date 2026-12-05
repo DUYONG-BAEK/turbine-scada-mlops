@@ -3,8 +3,11 @@ from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperato
 from airflow.sdk import Asset
 from kubernetes.client import models as k8s
 
-WINDFC_IMAGE = "localhost:5000/windfc:0.5.1"
+WINDFC_IMAGE = "localhost:5000/windfc:0.5.2"
 NAMESPACE = "airflow"
+# windfc DAG 태스크를 실행할 executor. 스케줄러 안에서 돌아 태스크마다 워커 파드를 띄우지 않는다
+# (Airflow 설정 executor = KubernetesExecutor,LocalExecutor, stage4/values.yaml)
+LOCAL = "LocalExecutor"
 
 # 공급기가 하루치를 떨어뜨리면 생기는 이벤트. 파이프라인 DAG는 이것으로 실행된다
 LANDING = Asset("s3://windfc/landing")
