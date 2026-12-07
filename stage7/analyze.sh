@@ -3,8 +3,8 @@
 # 드리프트 서비스 이미지를 호스트 포트에 잠시 띄우고, windfc 이미지로 analyze.py를 실행한다. 클러스터·DB는 읽기만 한다.
 # 결과: $OUT/daily.csv (날짜·시나리오별 값), $OUT/summary.txt (화면 출력과 같음)
 set -euo pipefail
-WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.6.0}
-MONITOR_IMAGE=${MONITOR_IMAGE:-localhost:5000/windfc-monitor:0.1.0}
+WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.7.0}
+MONITOR_IMAGE=${MONITOR_IMAGE:-localhost:5000/windfc-monitor:0.1.1}
 S7="$(cd "$(dirname "$0")" && pwd)"
 . "$S7/../stage4/common.sh"            # S3 자격증명(/etc/mlops/s3.env), DATA_BUCKET, log/die
 WINDFC_ENV=/etc/mlops/windfc.env

@@ -1,5 +1,7 @@
 # 5단계 API (windfc api). @IMAGE@ 는 install-api.sh가 채운다. 네임스페이스 windfc와 Secret windfc-api-env(저장소·MLflow)도 install-api.sh가 만든다.
-# 요청이 오면 S3의 GFS 회차와 MLflow champion으로 바로 예측한다. DB는 쓰지 않는다 (배치 결과를 읽는 API와 구분, 계획서 5장)
+# 요청이 오면 S3의 GFS 회차와 MLflow champion으로 바로 예측한다. 예측에는 DB를 쓰지 않는다 (배치 결과를 읽는 API와 구분, 계획서 5장)
+# 0.7.0: /metrics(판단 대기·신호)는 DB를 읽기 role로 읽고, /alerts(Alertmanager 웹훅)는 Airflow API로 windfc_decision DAG를 실행한다.
+#        그 접속 정보도 Secret windfc-api-env에 있다 (install-api.sh)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,6 +53,7 @@ kind: Service
 metadata:
   name: windfc-api
   namespace: windfc
+  labels: {app: windfc-api}   # 7단계 ServiceMonitor가 이 라벨로 찾는다 (stage7/k8s/alert.yaml)
 spec:
   selector: {app: windfc-api}
   ports:

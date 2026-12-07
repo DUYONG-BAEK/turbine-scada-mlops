@@ -46,3 +46,38 @@ CREATE TABLE IF NOT EXISTS trial_day (
   winner             text CHECK (winner IN ('champion', 'challenger')),  -- 오차가 같으면 champion
   PRIMARY KEY (challenger_version, day)
 );
+
+-- 7단계 (windfc 0.7.0, 계획서 5장 "7단계 설계 결정"). 이미 있는 DB에 다시 적용해도 된다
+-- 진단 컬럼: 예측 입력이 아니다 (사후 오차 원인 분해·참고 드리프트용)
+ALTER TABLE actual ADD COLUMN IF NOT EXISTS wind_ms double precision;   -- 터빈 실측 풍속 3시간 평균 (m/s)
+ALTER TABLE forecast ADD COLUMN IF NOT EXISTS gfs_ws double precision;  -- 입력 GFS 100m 풍속 (구간 시작·끝 평균, m/s)
+
+-- 일별 오차 원인 분해 리포트: 틱 X에 X일. % = 설비용량 3,600kW 대비. 오차 항목은 실측이 있는 구간만
+CREATE TABLE IF NOT EXISTS daily_report (
+  day           date PRIMARY KEY,
+  model_version integer NOT NULL,                -- 그날 champion
+  n_valid       smallint NOT NULL,               -- 실측이 있는 구간 수
+  n_abn         smallint NOT NULL,               -- 그중 비정상(정지·저출력) 구간 수
+  nmae_model    double precision,                -- champion NMAE
+  nmae_base     double precision,                -- 기준선 NMAE (리포트 항목. 트리거가 아님)
+  wind_part     double precision,                -- 풍속 예측 몫 mean(P − C(w))
+  turb_part     double precision,                -- 터빈 몫 mean(C(w) − A). wind_part + turb_part = mean(P − A)
+  mae_wind      double precision,                -- mean|P − C(w)|
+  mae_turb      double precision,                -- mean|C(w) − A|
+  cause         text CHECK (cause IN ('풍속 예측', '터빈')),  -- 절댓값 평균이 큰 쪽
+  wind_sum      double precision NOT NULL,       -- 신호 집계용: 그날 Σ(P − C(w)) kW (실측 출력 없이 풍속만 있어도 셈)
+  wind_n        smallint NOT NULL,               -- 그 구간 수
+  signal        double precision,                -- 재학습 신호: 최근 28일 Σwind_sum / Σwind_n (%). 구간이 절반 미만이면 NULL
+  resid_drift   double precision                 -- 참고: Evidently 정규화 Wasserstein, 최근 14일 (터빈 풍속 − GFS 풍속) vs 학습 구간
+);
+
+-- 사람 판단: 신호가 기준을 넘은 날 하나당 한 행. pending이면 파이프라인이 새 날을 적재하지 않는다
+CREATE TABLE IF NOT EXISTS decision (
+  day             date PRIMARY KEY,              -- 신호가 기준을 넘은 날 (그날 리포트 뒤 멈춤)
+  signal          double precision NOT NULL,
+  resid_drift     double precision,
+  status          text NOT NULL CHECK (status IN ('pending', 'retrain', 'none')),
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  decided_at      timestamptz,
+  retrain_version integer                        -- retrain: 학습 기준일 = day + 1로 등록한 버전 (7일 대결)
+);

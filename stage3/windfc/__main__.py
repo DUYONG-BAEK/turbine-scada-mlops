@@ -22,6 +22,8 @@
   tick          ingest → daily → (학습할 달이 아니면) forecast를 한 파드에서 (0.5.2, DAG가 쓴다. 옵션은 ingest와 같음)
                 운영 중에는 도착한 날을 하루씩 이어서 처리, 남은 날이 없으면 --wait초까지 다음 날을 기다림 (0.5.3)
   register는 등록 뒤 champion이 있으면 7일 대결을 시작한다
+  decision-status  판단 대기 → JSON (7단계 0.7.0, windfc_decision DAG가 쓴다)
+  decide        사람의 선택(retrain | none)을 기록하고 판단 대기를 끝낸다 (7단계 0.7.0)
   api           FastAPI 서버: 요청한 대상일을 GFS 회차와 지금의 champion으로 바로 예측 (0.6.0, 저장소·MLflow 사용, DB 안 씀)
 
 경로 기본값은 0단계와 같은 상대 경로(작업 폴더 기준)다.
@@ -71,6 +73,7 @@ def main() -> None:
     p = sub.add_parser("feed")
     p.add_argument("--days", type=int, required=True, help="보낼 틱(날짜) 수")
     p.add_argument("--interval", type=float, default=0, help="틱 간격(초). 0이면 한 번에 모두")
+    p.add_argument("--inject", default="", help="7단계 검증용 주입 (쉼표로 구분: wind08, stop). 비우면 원본 그대로")
 
     for name in ("ingest", "tick"):
         p = sub.add_parser(name)
@@ -104,6 +107,12 @@ def main() -> None:
     g.add_argument("--until", help="학습 기준일 태그로 버전을 찾음 (예: 2018-04-01 = 1~3월 학습)")
     p.add_argument("--reason", default="수동 지정")
 
+    p = sub.add_parser("decision-status")
+    p.add_argument("--result", type=Path, required=True, help="JSON 저장 경로 (Airflow XCom: /airflow/xcom/return.json)")
+
+    p = sub.add_parser("decide")
+    p.add_argument("--choice", choices=["retrain", "none"], required=True)
+
     p = sub.add_parser("api")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8000)
@@ -128,7 +137,7 @@ def main() -> None:
         model.predict(rows, a.model, a.start, a.end, a.out, a.curve)
     elif a.cmd == "feed":
         from . import feed
-        feed.main(a.days, a.interval)
+        feed.main(a.days, a.interval, {x for x in a.inject.split(",") if x})
     elif a.cmd in ("ingest", "tick"):
         from . import ingest
         max_days = a.max_days
@@ -157,6 +166,12 @@ def main() -> None:
     elif a.cmd == "champion":
         from . import registry
         registry.set_champion(a.version or registry.version_by_until(a.until), a.reason)
+    elif a.cmd == "decision-status":
+        from . import report
+        report.status(a.result)
+    elif a.cmd == "decide":
+        from . import report
+        report.decide(a.choice)
     elif a.cmd == "api":
         from . import api
         api.main(a.host, a.port, a.refresh)

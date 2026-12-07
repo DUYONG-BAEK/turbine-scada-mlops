@@ -11,6 +11,9 @@
    → evaluate_prev(직전 버전의 지난달 성적) → forecast(새 challenger 포함). 아니면 이 태스크들은 건너뛴다
 3. 남은 날짜가 있거나 학습했으면 이 DAG를 다시 실행한다 (학습하는 동안 공급기가 보낸 날을 이어받는다).
    학습·예측이 실패하면 다시 실행하지 않는다
+4. (7단계, windfc 0.7.0) tick은 매일 리포트를 쓰고, 28일 풍속 몫 신호가 기준을 넘으면 사람 판단 대기를 기록하고 멈춘다
+   (결과 paused). 판단 대기 중에는 tick이 아무것도 하지 않고 이 DAG도 다시 실행하지 않는다.
+   알림 → windfc_decision DAG에서 사람이 고르면 그 DAG가 이 DAG를 다시 실행한다 (계획서 5장 "7단계 설계 결정")
 max_active_runs=1: 실행이 겹치지 않고 다음 실행은 앞 실행이 끝난 뒤에 시작한다.
 속도 (계획서 5장 "재생 속도"): 학습이 없는 날은 windfc 파드 하나. 태스크는 LocalExecutor(스케줄러 안)에서 실행해
 태스크마다 워커 파드를 띄우지 않는다. windfc 작업은 여전히 KubernetesPodOperator의 windfc 파드에서 돈다.
@@ -64,8 +67,9 @@ with DAG(
 
     @task.short_circuit(trigger_rule="none_failed")
     def has_more(result: dict) -> bool:
-        """적재할 날짜가 남았거나 학습했으면 다시 실행. 학습·예측 태스크가 실패했으면 이 태스크는 실행되지 않는다"""
-        return result["pending_left"] > 0 or bool(result["train_until"])
+        """적재할 날짜가 남았거나 학습했으면 다시 실행. 학습·예측 태스크가 실패했으면 이 태스크는 실행되지 않는다.
+        사람 판단 대기 중(paused)이면 다시 실행하지 않는다 (판단 뒤 windfc_decision DAG가 실행한다)"""
+        return not result.get("paused") and (result["pending_left"] > 0 or bool(result["train_until"]))
 
     again = TriggerDagRunOperator(task_id="run_again", trigger_dag_id=DAG_ID, logical_date=None)
 

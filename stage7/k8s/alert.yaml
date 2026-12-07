@@ -1,0 +1,42 @@
+# 7단계 알림 (계획서 5장 "7단계 설계 결정"): windfc-api /metrics → Prometheus → 알림 규칙 → Alertmanager
+# → 웹훅 windfc-api /alerts(stage5/kps-values.yaml) → Airflow windfc_decision DAG.
+# ServiceMonitor는 Service windfc-api(stage5/k8s/api.yaml)를 라벨 app: windfc-api로 찾는다.
+# 라벨 release: kps = kube-prometheus-stack Prometheus가 고르는 ServiceMonitor·PrometheusRule (차트 기본 선택자)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: windfc-api
+  namespace: windfc
+  labels: {release: kps}
+spec:
+  selector:
+    matchLabels: {app: windfc-api}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: windfc
+  namespace: windfc
+  labels: {release: kps}
+spec:
+  groups:
+    - name: windfc
+      rules:
+        # tick이 판단 대기를 기록하고 멈춘 상태. 라벨 day가 웹훅으로 가서 DAG 실행 id(decision-<day>)가 된다
+        - alert: WindfcDecisionPending
+          expr: windfc_decision_pending == 1
+          labels: {severity: warning}
+          annotations:
+            summary: "windfc 재학습 판단 대기 {{ $labels.day }} (최근 28일 풍속 예측 몫 {{ $labels.signal }}%p)"
+            description: "Airflow windfc_decision DAG의 choose 태스크에서 재학습 / 안 함을 고르세요. 그때까지 파이프라인은 새 날을 적재하지 않습니다"
+        # 지표를 못 읽으면(API·DB 문제) 판단 대기도 알 수 없다
+        - alert: WindfcMetricsDown
+          expr: absent(up{job="windfc-api", namespace="windfc"} == 1)
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "windfc-api /metrics 수집 실패 5분"

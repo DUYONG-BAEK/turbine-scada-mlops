@@ -1,0 +1,50 @@
+# 7단계 드리프트 서비스 (stage7/monitor, Evidently). @IMAGE@ 는 stage7/install.sh가 채운다.
+# windfc 리포트(파이프라인 tick)가 참고 드리프트를 계산할 때 부른다 (dags/windfc_tasks.py MONITOR_URL). 상태 없음
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: windfc-monitor
+  namespace: windfc
+  labels: {app: windfc-monitor}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: windfc-monitor}
+  template:
+    metadata:
+      labels: {app: windfc-monitor}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: monitor
+          image: "@IMAGE@"
+          imagePullPolicy: IfNotPresent
+          args: ["--port", "8000"]      # ENTRYPOINT = uvicorn monitor:app --host 0.0.0.0
+          env:
+            - {name: HOME, value: /tmp}   # uid 10001은 홈이 없다
+          ports:
+            - {name: http, containerPort: 8000}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: windfc-monitor
+  namespace: windfc
+spec:
+  selector: {app: windfc-monitor}
+  ports:
+    - {name: http, port: 8000, targetPort: http}

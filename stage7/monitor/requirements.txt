@@ -6,3 +6,4 @@ numpy==2.5.5           # windfc와 같은 버전
 scipy==1.18.1          # windfc와 같은 버전
 fastapi==0.165.1       # windfc API와 같은 버전
 uvicorn==0.55.0
+wrapt==2.5.2           # statsmodels → formulaic가 wrapt>=1.17.0rc1을 요구해 pip가 개발판(2.6.0.dev1)을 고른다. 안정판으로 고정 (0.1.1)

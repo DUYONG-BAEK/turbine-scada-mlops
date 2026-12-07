@@ -1,7 +1,7 @@
 """stage5/verify.sh가 windfc 이미지 안에서 실행한다. DB(WINDFC_DB_URL), MLflow(MLFLOW_TRACKING_URI), 저장소(WINDFC_STORE).
 
   check REF_PREDS   운영 시나리오 재생 결과 확인 (REF_PREDS = 정답 0.2.0 lgbm/preds_3h.csv)
-  reset             DB의 예측·실측·대결을 비우고 등록 모델 windfc-lgbm을 지운다
+  reset             DB의 예측·실측·대결·리포트·판단을 비우고 등록 모델 windfc-lgbm을 지운다
 
 check 항목 (계획서 5장 "5단계 설계 결정" 검증. 판단에 미래 데이터가 쓰이지 않았는지를 본다)
  1) 완전성: 실측 = 적재한 날(2017-12-31 ~ 2018-12-31) × 8구간 (첫 틱 2017-12-31은 SCADA가 없어 n_obs = 0), champion 예측 09-01 ~ 12-31 × 8구간 (SCADA 없는 날 포함), 8월까지 예측 없음
@@ -61,8 +61,8 @@ def naive(s):
 cmd = sys.argv[1]
 if cmd == "reset":
     with db.connect() as conn:
-        conn.execute("TRUNCATE trial_day, trial, forecast, actual")
-    print("DB: forecast, actual, trial, trial_day 비움")
+        conn.execute("TRUNCATE trial_day, trial, forecast, actual, daily_report, decision")
+    print("DB: forecast, actual, trial, trial_day, daily_report, decision 비움")
     from mlflow import MlflowClient
     try:
         MlflowClient().delete_registered_model(registry.NAME)

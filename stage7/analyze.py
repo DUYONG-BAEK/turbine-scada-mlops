@@ -15,6 +15,10 @@
   드리프트 (드리프트 서비스, 기준 = champion 학습 구간, 비교 = 최근 7·14일 중 학습 기준일 이후 구간)
     ws = GFS 100m 풍속(모델 주 입력), resid = w − ws (예보 편향). 방법 ks(p값, 작을수록 드리프트)·wasserstein(정규화, 클수록)
 확인: natural의 다시 계산한 예측·기준선·실측 = DB (모델·곡선·테이블 경로가 운영과 같음)
+추가 (1차 결과를 보고, 2026-12-07)
+  풍속 몫 이동 평균: 최근 7·14·21·28일 구간의 mean(P − C(w)). 실측 A를 쓰지 않아 터빈 정지에 흔들리지 않는다
+  재학습 시험: 11/08·15·22·29에 그 시나리오 데이터로 재학습한 challenger vs 그날 champion
+    plain = 월 학습과 같은 방법, recent = 최근 28일 행에 가중치 4. 7일 대결 규칙(8구간 다 있는 날, 4승 이상 승격)과 14일 NMAE
 출력: OUT_DIR/daily.csv, 요약은 표준 출력
 """
 import json
@@ -24,6 +28,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from mlflow import MlflowClient
@@ -163,9 +168,10 @@ m = (stop.t >= STOP[0]) & (stop.t < STOP[1])
 stop.loc[m & stop.valid, "target"] = 0.0
 stop.loc[m, "abnormal"] = True
 
-frames = []
+frames, preds = [], {}
 for name, tt in (("natural", t), ("wind08", wind), ("stop", stop)):
     p = nat if name == "natural" else predict(tt, sched, versions)
+    preds[name] = (tt, p)
     d = daily(p, refs, drift=name != "stop").assign(scenario=name)  # stop은 풍속이 natural과 같아 드리프트 값도 같다
     frames.append(d.reset_index())
     print(f"{name}: {len(d)}일 계산")
@@ -203,3 +209,66 @@ print("\n== 주별 (일요일 기준 7일 평균) natural / wind08 ==")
 wk = out[out.scenario != "stop"].assign(week=pd.to_datetime(out.day).dt.to_period("W"))
 show = ["nmae_model", "nmae_base", "gap7", "wind_part", "turb_part", "ks_ws_7", "ks_resid_7", "wasserstein_ws_7", "wasserstein_resid_7"]
 print(wk.groupby(["week", "scenario"])[show].mean().round(3).unstack("scenario").to_string())
+
+# 5. 풍속 몫 이동 평균 (1차 결과: 7일 창은 자연 변동과 구분되지 않음 → 긴 창)
+print("\n== 풍속 몫 이동 평균 |mean(P − C(w))| %: natural 최악 vs wind08 11/01 이후 처음 넘는 날 ==")
+days = pd.date_range(START, END - pd.Timedelta(days=1))
+
+
+def roll_bias(p: pd.DataFrame, k: int) -> pd.Series:
+    b = p[p.P.notna() & p.C.notna()]
+    g = (b.P - b.C).groupby(b.t.dt.normalize())
+    s_, n_ = g.sum().reindex(days, fill_value=0), g.count().reindex(days, fill_value=0)
+    rs, rn = s_.rolling(k, min_periods=1).sum(), n_.rolling(k, min_periods=1).sum()
+    return pct(rs / rn).where(rn >= k * 8 / 2)
+
+
+roll = {}
+for k in (7, 14, 21, 28):
+    nb, wb = roll_bias(preds["natural"][1], k), roll_bias(preds["wind08"][1], k)
+    roll[k] = (nb, wb)
+    worst, wday = nb.abs().max(), nb.abs().idxmax()
+    aft = wb[wb.index >= INJECT].abs()
+    beyond = aft > worst
+    first = f"{aft.index[beyond].min():%m-%d}" if beyond.any() else "없음"
+    print(f"{k:2d}일 natural 최악 {worst:.2f} ({wday:%m-%d}, 부호 {np.sign(nb[wday]):+.0f})  wind08 11/01 이후 {aft.min():.2f}~{aft.max():.2f}  "
+          f"처음 넘는 날 {first}  넘는 날 {int(beyond.sum())}/{len(aft)}")
+print("\n날짜별 (금요일마다) 풍속 몫 이동 평균 %")
+snap = pd.DataFrame({f"{s}_{k}": roll[k][i] for k in roll for i, s in enumerate(("nat", "w08"))})
+print(snap[snap.index.day_of_week == 4].round(2).to_string())
+
+# 6. 재학습 시험
+print("\n== 재학습 시험: 그날 재학습한 challenger vs champion (7일 대결 규칙, 14일 NMAE %) ==")
+
+
+def train(tt: pd.DataFrame, until: pd.Timestamp, recent: bool) -> lgb.Booster:
+    tr = tt[model.trainable(tt) & (tt.date < until)]
+    w = np.where(tr.date >= until - pd.Timedelta(days=28), 4.0, 1.0) if recent else None
+    ds = lgb.Dataset(tr[model.feature_cols(tt)], label=tr.target / CAP_KW, weight=w)
+    return lgb.train(model.PARAMS, ds, num_boost_round=model.N_ROUNDS)
+
+
+def trial(p: pd.DataFrame, chal: np.ndarray, start: pd.Timestamp) -> str:
+    x = p.assign(Q=chal, day=p.t.dt.normalize())
+    x = x[x.day >= start]
+    wins = counted = 0
+    for day, g in x.groupby("day"):
+        if counted == 7:
+            break
+        if g.valid.sum() < 8:
+            continue
+        counted += 1
+        wins += (g.Q - g.target).abs().mean() < (g.P - g.target).abs().mean()
+    v = x[(x.day < start + pd.Timedelta(days=14)) & x.valid]
+    res = "승격" if counted == 7 and wins >= 4 else ("탈락" if counted == 7 else f"{counted}일만 셈")
+    return (f"{wins}/{counted}승 {res:6s}  14일 NMAE champion {pct((v.P - v.target).abs().mean()):5.2f} "
+            f"challenger {pct((v.Q - v.target).abs().mean()):5.2f}")
+
+
+for name in ("natural", "wind08"):
+    tt, p = preds[name]
+    for r in ("2018-11-08", "2018-11-15", "2018-11-22", "2018-11-29"):
+        R = pd.Timestamp(r)
+        for recent in (False, True):
+            b = train(tt, R, recent)
+            print(f"{name:8s} {r} {'recent' if recent else 'plain ':6s} {trial(p, model.predict_kw(b, p).round(2), R)}")
