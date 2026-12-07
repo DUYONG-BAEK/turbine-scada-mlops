@@ -5,8 +5,15 @@
 airflowVersion: "3.2.2"
 defaultAirflowTag: "3.2.2"
 
-# 태스크마다 워커 파드를 띄운다 (계획서 5장 "설치 결정"). Celery·Redis는 쓰지 않는다
-executor: KubernetesExecutor
+# 기본: 태스크마다 워커 파드를 띄운다 (계획서 5장 "설치 결정"). Celery·Redis는 쓰지 않는다
+# LocalExecutor (2026-12-05): windfc DAG 태스크는 스케줄러 안에서 실행해 워커 파드 기동 비용(태스크당 약 9초)을 없앤다.
+# windfc 작업 자체는 KubernetesPodOperator가 windfc 파드로 실행한다 (계획서 5장 "재생 속도").
+# 차트는 executor에 Local이 있으면 스케줄러에 git-sync·DAG 폴더를 붙인다
+executor: KubernetesExecutor,LocalExecutor
+# 차트 기본 workers.persistence = true면 Local 모드 스케줄러가 StatefulSet(PVC)이 된다. 로그는 S3 원격 로깅이므로 끈다
+workers:
+  persistence:
+    enabled: false
 
 # 메타DB: 클러스터 밖 Postgres (1단계). 차트 내장 Postgres는 끈다
 postgresql:

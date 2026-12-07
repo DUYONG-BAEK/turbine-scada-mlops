@@ -5,11 +5,12 @@
 # 시나리오 (계획서 5장 "5단계 설계 결정")
 #  1) 운영 전: windfc_feed 244틱(2017-12-31 ~ 2018-08-31) → 파이프라인이 묶음 적재, 학습은 8/31 틱에 1~8월 모델(v1) 하나
 #  2) 운영 시작: 이 스크립트가 사람 역할로 1~8월 모델 v1(until 2018-09-01)을 champion으로 지정 → 파이프라인 실행 1번 → 9/1 예측
-#  3) 운영: windfc_feed 나머지 → 파이프라인이 하루에 한 번씩 실행 (실측·대결 채점·승격, 월말 학습, 다음 날 예측)
+#  3) 운영: windfc_feed가 나머지 122틱을 FEED_INTERVAL초(기본 30)마다 하루씩 → 파이프라인이 하루에 한 번씩 실행
+#     (실측·대결 채점·승격, 월말 학습, 다음 날 예측)
 #  4) check_serving.py: 완전성, 시점 누수, 대결·승격 재현, 예측 재계산, 9월 = 정답, 실측 = 학습 테이블
-# 운영 구간은 실행 122번이라 오래 걸린다 (진행 상황과 하루당 시간을 1분마다 출력).
+# 운영 구간은 122틱 × FEED_INTERVAL초 (기본 30초면 약 1시간). 진행 상황과 하루당 시간을 1분마다 출력
 set -euo pipefail
-WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.5.1}
+WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.5.2}
 S5="$(cd "$(dirname "$0")" && pwd)"
 . "$S5/../stage4/common.sh"            # NS=airflow, psql_q(Airflow 메타DB), s3tool, DATA_BUCKET, REF 위치(SRC)
 HERE="$(cd "$S5/../stage4" && pwd)"    # s3tool이 stage4/s3tool.py를 쓴다
@@ -18,7 +19,8 @@ WINDFC_ENV=/etc/mlops/windfc.env
 . "$WINDFC_ENV"
 
 REF=${REF:-$SRC/ref/windfc-0.2.0}
-TIMEOUT_MIN=${TIMEOUT_MIN:-1200}       # 운영 구간 대기 한도 (분)
+TIMEOUT_MIN=${TIMEOUT_MIN:-300}        # 운영 구간 대기 한도 (분)
+FEED_INTERVAL=${FEED_INTERVAL:-30}     # 운영 구간 틱 간격 (초). 하루 처리 시간보다 길어야 틱이 쌓이지 않는다
 PF_PORT=15002
 DAGS="'windfc_feed', 'windfc_pipeline'"
 af() { kubectl -n "$NS" exec deploy/$RELEASE-scheduler -c scheduler -- "$@"; }
@@ -53,9 +55,9 @@ errs=$(psql_q "SELECT filename || ': ' || left(stacktrace, 300) FROM import_erro
 [[ -z $errs ]] || { echo "$errs"; die "DAG import 오류"; }
 # dag-processor가 마지막으로 파싱한 DAG 소스 (스케줄러 컨테이너에는 DAG 폴더가 없을 수 있어 메타DB로 본다)
 src=$(psql_q "SELECT source_code FROM dag_code WHERE dag_id = 'windfc_pipeline' ORDER BY last_updated DESC LIMIT 1")
-[[ $src == *'windfc_pod("forecast"'* && $src == *'FIRST_TRAIN = "2018-09-01"'* ]] \
-  || die "windfc_pipeline이 5단계 DAG(forecast 태스크, FIRST_TRAIN 2018-09-01)가 아닙니다 (main에 머지돼 git-sync·dag-processor에 반영됐는지 확인)"
-pass "5단계 DAG (windfc_pipeline: ingest → daily → 학습 → forecast, 첫 학습 2018-09-01), 이미지 $WINDFC_IMAGE"
+[[ $src == *'windfc_pod("tick"'* && $src == *'FIRST_TRAIN = "2018-09-01"'* ]] \
+  || die "windfc_pipeline이 5단계 DAG(tick 태스크, FIRST_TRAIN 2018-09-01)가 아닙니다 (main에 머지돼 git-sync·dag-processor에 반영됐는지 확인)"
+pass "5단계 DAG (windfc_pipeline: tick → (월말) 학습 → forecast, 첫 학습 2018-09-01), 이미지 $WINDFC_IMAGE"
 if [[ ${1:-} == --reset ]]; then
   [[ $(active) == 0 ]] || die "실행 중인 windfc DAG가 있어 지우지 않습니다"
   log "이전 결과 삭제: s3://$DATA_BUCKET/{landing,raw,validation,state,train}/, 등록 모델, DB 예측·실측·대결"
@@ -105,8 +107,8 @@ pass "운영 시작: champion v$(champion_now), 9/1 예측 8구간"
 # 3. 운영 (나머지 틱, 하루에 한 번씩)
 phase3_done() { [[ $(state_of state/ingest.json last_date) == 2018-12-31 && $(state_of state/train.json last_until) == 2019-01-01 && $(active) == 0 ]]; }
 if ! has_key landing/2018-09-01/manifest.json; then
-  log "windfc_feed 실행 (나머지 틱: 2018-09-01 ~ 2018-12-31)"
-  af airflow dags trigger windfc_feed -c '{"days": 366}' >/dev/null
+  log "windfc_feed 실행 (나머지 122틱: 2018-09-01 ~ 2018-12-31, ${FEED_INTERVAL}초 간격)"
+  af airflow dags trigger windfc_feed -c "{\"days\": 122, \"interval\": $FEED_INTERVAL}" >/dev/null
 fi
 phase3_done || wait_for "운영 구간 재생 대기" "$TIMEOUT_MIN" phase3_done
 runs=$(psql_q "SELECT state || ' ' || count(*) FROM dag_run WHERE dag_id = 'windfc_pipeline' AND id > $since GROUP BY state")
