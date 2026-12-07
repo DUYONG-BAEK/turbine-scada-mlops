@@ -1,0 +1,17 @@
+# 7단계 드리프트 계산 서비스 (Evidently). windfc 이미지와 같은 Python·OS 계열
+FROM python:3.13.9-slim-trixie
+
+COPY requirements.txt /opt/requirements.txt
+RUN pip install --no-cache-dir -r /opt/requirements.txt \
+ && pip check \
+ && pip freeze > /opt/pip-freeze.txt
+
+COPY monitor.py /opt/monitor/monitor.py
+ENV PYTHONPATH=/opt/monitor \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DO_NOT_TRACK=1
+# DO_NOT_TRACK: Evidently 사용 통계 전송 끔
+WORKDIR /tmp
+ENTRYPOINT ["python", "-m", "uvicorn", "monitor:app", "--host", "0.0.0.0"]
+CMD ["--port", "8000"]
