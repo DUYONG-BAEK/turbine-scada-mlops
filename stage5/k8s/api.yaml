@@ -1,0 +1,57 @@
+# 5단계 API (windfc api). @IMAGE@ 는 install-api.sh가 채운다. 네임스페이스 windfc와 Secret windfc-api-env(저장소·MLflow)도 install-api.sh가 만든다.
+# 요청이 오면 S3의 GFS 회차와 MLflow champion으로 바로 예측한다. DB는 쓰지 않는다 (배치 결과를 읽는 API와 구분, 계획서 5장)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: windfc-api
+  namespace: windfc
+  labels: {app: windfc-api}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: windfc-api}
+  template:
+    metadata:
+      labels: {app: windfc-api}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: api
+          image: "@IMAGE@"
+          imagePullPolicy: IfNotPresent
+          # 이미지 ENTRYPOINT = python -m windfc. --refresh: champion alias 확인 주기(초) (계획서 5장 "API의 모델 교체")
+          args: ["api", "--port", "8000", "--refresh", "10"]
+          env:
+            - {name: HOME, value: /tmp}   # uid 10001은 홈이 없다. MLflow·boto3가 홈 아래 설정을 찾는다
+            # MLflow가 죽었을 때 alias 확인 한 번이 오래 매달리지 않게 (기본: 재시도 7번, 시간 제한 120초).
+            # 확인이 실패하면 들고 있는 모델로 계속 응답하고 다음 주기에 다시 확인한다
+            - {name: MLFLOW_HTTP_REQUEST_MAX_RETRIES, value: "2"}
+            - {name: MLFLOW_HTTP_REQUEST_TIMEOUT, value: "10"}
+          envFrom:
+            - secretRef: {name: windfc-api-env}
+          ports:
+            - {name: http, containerPort: 8000}
+          readinessProbe:      # 프로세스 생존만 본다. champion이 없을 때(운영 전)는 /forecast가 503으로 알린다
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: windfc-api
+  namespace: windfc
+spec:
+  selector: {app: windfc-api}
+  ports:
+    - {name: http, port: 8000, targetPort: http}

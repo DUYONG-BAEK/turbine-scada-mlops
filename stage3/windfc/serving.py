@@ -187,6 +187,19 @@ def load_version(version: int):
         return booster, (baseline.load(files[0]) if files else None)
 
 
+def day_rows(gfs: bytes, target: pd.Timestamp) -> pd.DataFrame:
+    """GFS 회차 CSV(하루치) → 대상일 8구간 예측 입력 (배치 forecast와 API가 같이 쓴다, 0.6.0)"""
+    rows = table.from_gfs(io.BytesIO(gfs))
+    return baseline.add_wind(rows[rows.date == target])
+
+
+def predict_day(rows: pd.DataFrame, booster, curve) -> tuple:
+    """(LightGBM 예측, 기준선 예측) kW, 소수 둘째 자리. 곡선이 없으면 기준선은 None"""
+    pred = model.predict_kw(booster, rows).round(2)
+    base = baseline.predict(curve, rows).round(2) if curve else [None] * len(rows)
+    return pred, base
+
+
 def forecast() -> None:
     """마지막 적재일 X의 GFS 회차로 X+1일 8구간을 예측해 DB에 쓴다. champion이 없으면(운영 전) 하지 않는다"""
     st = Store()
@@ -201,17 +214,14 @@ def forecast() -> None:
     if gfs is None:
         print(f"예측 안 함: 틱 {last}의 GFS 회차가 없습니다 (데이터 끝)")
         return
-    rows = table.from_gfs(io.BytesIO(gfs))
-    rows = baseline.add_wind(rows[rows.date == target])
+    rows = day_rows(gfs, target)
     with db.connect() as conn:
         roles = [("champion", champ)]
         tr = open_trial_row(conn)
         if tr is not None and tr[2] <= target.date():
             roles.append(("challenger", tr[0]))
         for role, v in roles:
-            booster, curve = load_version(v)
-            pred = model.predict_kw(booster, rows).round(2)
-            base = baseline.predict(curve, rows).round(2) if curve else [None] * len(rows)
+            pred, base = predict_day(rows, *load_version(v))
             conn.cursor().executemany(
                 """INSERT INTO forecast VALUES (%s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (target_time, role) DO UPDATE SET model_version = EXCLUDED.model_version,

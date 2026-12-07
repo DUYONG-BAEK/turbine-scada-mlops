@@ -8,9 +8,12 @@
 #  3) 운영: windfc_feed가 나머지 122틱을 FEED_INTERVAL초(기본 5)마다 하루씩 → 파이프라인 tick이 도착한 날을 하루씩 이어서 처리
 #     (실측·대결 채점·승격, 다음 날 예측). 월말에는 멈춰 학습한 뒤 다시 실행되어 이어받는다 (0.5.3)
 #  4) check_serving.py: 완전성, 시점 누수, 대결·승격 재현, 예측 재계산, 9월 = 정답, 실측 = 학습 테이블
+#  5) check_api.py (0.6.0): API champion = alias, curl 응답 = DB, 404·422, 롤백(alias 이동)·alias 삭제(503) 후 원래대로 되돌림
+#  6) check_grafana.py: 데이터 소스 접속, 배포된 대시보드 = git, 패널마다 데이터, 표시 값 = DB에서 따로 계산
+# 5)·6) 전에 stage5/install-api.sh, stage5/install-grafana.sh. 재생이 끝난 뒤 다시 실행하면 1)~3)은 건너뛰고 확인만 한다
 # 운영 구간은 122틱 × FEED_INTERVAL초 (기본 5초면 약 10분). 진행 상황과 하루당 시간을 1분마다 출력
 set -euo pipefail
-WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.5.3}
+WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.6.0}
 S5="$(cd "$(dirname "$0")" && pwd)"
 . "$S5/../stage4/common.sh"            # NS=airflow, psql_q(Airflow 메타DB), s3tool, DATA_BUCKET, REF 위치(SRC)
 HERE="$(cd "$S5/../stage4" && pwd)"    # s3tool이 stage4/s3tool.py를 쓴다
@@ -22,16 +25,21 @@ REF=${REF:-$SRC/ref/windfc-0.2.0}
 TIMEOUT_MIN=${TIMEOUT_MIN:-300}        # 운영 구간 대기 한도 (분)
 FEED_INTERVAL=${FEED_INTERVAL:-5}      # 운영 구간 틱 간격 (초). windfc_pipeline WAIT(30초)보다 짧게. 처리가 느리면 밀렸다가 따라잡는다
 PF_PORT=15002
+API_PORT=18001                         # windfc-api port-forward
+GRAFANA_PORT=13001                     # Grafana port-forward
+API_WAIT=${API_WAIT:-60}               # API가 alias를 따라올 때까지 기다리는 한도(초). 확인 주기 10초 (stage5/k8s/api.yaml)
+GRAFANA_ENV=/etc/mlops/grafana.env
 DAGS="'windfc_feed', 'windfc_pipeline'"
 af() { kubectl -n "$NS" exec deploy/$RELEASE-scheduler -c scheduler -- "$@"; }
 pass() { echo "PASS: $*"; }
 wdb() { podman exec "$PG_CONTAINER" psql -U "$PG_SU" -d windfc -tAc "$1"; }   # 5단계 DB 조회
 
 # windfc 이미지로 호스트에서 실행: MLflow(port-forward), DB, S3 (파이프라인 파드와 같은 환경변수)
+PF_PIDS=()
+trap 'kill "${PF_PIDS[@]}" 2>/dev/null || true' EXIT
 k3s kubectl -n mlflow port-forward svc/mlflow "$PF_PORT:5000" >/dev/null 2>&1 &
-PF_PID=$!
+PF_PIDS+=($!)
 WORK=$(mktemp -d /var/tmp/stage5-verify.XXXXXX)
-trap 'kill $PF_PID 2>/dev/null || true' EXIT
 sleep 3
 windfc_run() {
   podman run --rm -i --pull=never --network host -v "$WORK:/w:Z" \
@@ -42,6 +50,9 @@ windfc_run() {
     -e AWS_REQUEST_CHECKSUM_CALCULATION=when_required -e AWS_RESPONSE_CHECKSUM_VALIDATION=when_required "$@"
 }
 check_py() { windfc_run --entrypoint python "$WINDFC_IMAGE" - "$@" < "$S5/check_serving.py"; }
+check_api() { windfc_run --entrypoint python "$WINDFC_IMAGE" - "http://127.0.0.1:$API_PORT" "$API_WAIT" < "$S5/check_api.py"; }
+check_grafana() { windfc_run -e GRAFANA_PASSWORD="$GRAFANA_ADMIN_PASSWORD" --entrypoint python "$WINDFC_IMAGE" - \
+                    "http://127.0.0.1:$GRAFANA_PORT" /w/dashboard.json < "$S5/check_grafana.py"; }
 champion_now() { windfc_run --entrypoint python "$WINDFC_IMAGE" -c 'from windfc import registry; print(registry.champion_version() or "")'; }
 state_of() { s3tool cat "$DATA_BUCKET" "$1" | python3 -c 'import json,sys; t=sys.stdin.read(); print(json.loads(t).get(sys.argv[1], "") if t else "")' "$2"; }
 has_key() { [[ -n $(s3tool cat "$DATA_BUCKET" "$1") ]]; }
@@ -51,6 +62,12 @@ n_forecast() { wdb "SELECT count(*) FROM forecast WHERE role = 'champion'"; }
 # 0. 준비
 podman image exists "$WINDFC_IMAGE" || die "$WINDFC_IMAGE 이미지가 없습니다 (stage3/build.sh)"
 kubectl -n "$NS" get secret windfc-db >/dev/null || die "Secret $NS/windfc-db 가 없습니다 (stage5/install-db.sh)"
+api_image=$(kubectl -n windfc get deploy windfc-api -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null) \
+  || die "windfc-api가 없습니다 (stage5/install-api.sh)"
+[[ $api_image == "$WINDFC_IMAGE" ]] || die "windfc-api 이미지 $api_image ≠ $WINDFC_IMAGE (stage5/install-api.sh 다시 실행)"
+kubectl -n monitoring get svc kps-grafana >/dev/null || die "Grafana가 없습니다 (stage5/install-grafana.sh)"
+[[ -r $GRAFANA_ENV ]] || die "$GRAFANA_ENV 이 없습니다 (stage5/install-grafana.sh)"
+. "$GRAFANA_ENV"
 errs=$(psql_q "SELECT filename || ': ' || left(stacktrace, 300) FROM import_error")
 [[ -z $errs ]] || { echo "$errs"; die "DAG import 오류"; }
 # dag-processor가 마지막으로 파싱한 DAG 소스 (스케줄러 컨테이너에는 DAG 폴더가 없을 수 있어 메타DB로 본다)
@@ -117,10 +134,24 @@ pass "운영 끝: 적재 2018-12-31, 학습 기준일 2019-01-01 (이번 windfc_
 # 4. 확인
 echo "== check_serving.py =="
 cp "$REF/reports/lgbm/preds_3h.csv" "$WORK/ref_preds.csv"
-if check_py check /w/ref_preds.csv; then
-  rm -rf "$WORK"
-  echo "5단계 재생 검증 통과"
-else
-  echo "차이가 있습니다. 작업 폴더: $WORK"
-  exit 1
-fi
+check_py check /w/ref_preds.csv || { echo "차이가 있습니다. 작업 폴더: $WORK"; exit 1; }
+pass "재생 결과 (check_serving.py)"
+
+# 5. API (check_serving.py 다음: alias를 잠시 옮겼다가 되돌린다)
+echo "== check_api.py =="
+k3s kubectl -n windfc port-forward svc/windfc-api "$API_PORT:8000" >/dev/null 2>&1 &
+PF_PIDS+=($!)
+sleep 3
+check_api || { echo "API 확인 실패 (로그: kubectl -n windfc logs deploy/windfc-api)"; exit 1; }
+pass "API (check_api.py)"
+
+# 6. Grafana
+echo "== check_grafana.py =="
+k3s kubectl -n monitoring port-forward svc/kps-grafana "$GRAFANA_PORT:80" >/dev/null 2>&1 &
+PF_PIDS+=($!)
+sleep 3
+cp "$S5/grafana/windfc.json" "$WORK/dashboard.json"
+check_grafana || { echo "Grafana 확인 실패 (로그: kubectl -n monitoring logs deploy/kps-grafana -c grafana)"; exit 1; }
+pass "Grafana (check_grafana.py)"
+rm -rf "$WORK"
+echo "5단계 검증 통과"
