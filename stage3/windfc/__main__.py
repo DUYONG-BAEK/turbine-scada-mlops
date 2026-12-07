@@ -20,6 +20,7 @@
   forecast      마지막 적재일의 GFS 회차로 다음 날 예측 (champion, 대결 중이면 challenger) → DB
   champion      champion alias 지정 (운영 시작, 롤백). 사람이 실행
   tick          ingest → daily → (학습할 달이 아니면) forecast를 한 파드에서 (0.5.2, DAG가 쓴다. 옵션은 ingest와 같음)
+                운영 중에는 도착한 날을 하루씩 이어서 처리, 남은 날이 없으면 --wait초까지 다음 날을 기다림 (0.5.3)
   register는 등록 뒤 champion이 있으면 7일 대결을 시작한다
 
 경로 기본값은 0단계와 같은 상대 경로(작업 폴더 기준)다.
@@ -68,6 +69,7 @@ def main() -> None:
 
     p = sub.add_parser("feed")
     p.add_argument("--days", type=int, required=True, help="보낼 틱(날짜) 수")
+    p.add_argument("--interval", type=float, default=0, help="틱 간격(초). 0이면 한 번에 모두")
 
     for name in ("ingest", "tick"):
         p = sub.add_parser(name)
@@ -78,6 +80,8 @@ def main() -> None:
         p.add_argument("--one-day-if-champion", action="store_true",
                        help="champion이 있으면(운영 중) 한 번에 하루만. 없으면(운영 전) --max-days대로")
         p.add_argument("--first-train", help="학습 기준일이 이 날짜(YYYY-MM-DD) 전인 월말은 학습하지 않음 (운영 시작일)")
+        if name == "tick":
+            p.add_argument("--wait", type=float, default=0, help="운영 중 다음 날을 기다릴 최대 시간(초)")
 
     p = sub.add_parser("prepare")
     p.add_argument("--until", required=True, help="학습 기준일. 그 전날까지의 데이터로 병합·테이블")
@@ -118,7 +122,7 @@ def main() -> None:
         model.predict(rows, a.model, a.start, a.end, a.out, a.curve)
     elif a.cmd == "feed":
         from . import feed
-        feed.main(a.days)
+        feed.main(a.days, a.interval)
     elif a.cmd in ("ingest", "tick"):
         from . import ingest
         max_days = a.max_days
@@ -126,16 +130,11 @@ def main() -> None:
             from . import registry
             if registry.champion_version() is not None:
                 max_days = 1
-        ingest.main(a.stop_at_month_end, a.result, max_days, a.first_train)
-        if a.cmd == "tick":  # 파드 하나로 하루 처리 (파드 기동 비용을 한 번만)
-            import json
+        if a.cmd == "ingest":
+            ingest.main(a.stop_at_month_end, a.result, max_days, a.first_train)
+        else:  # 파드 하나로 처리 (파드 기동 비용을 한 번만)
             from . import serving
-            r = json.loads(a.result.read_text())
-            serving.daily(r["processed"])
-            if r["train_until"]:
-                print("학습할 달: 예측은 학습·등록 뒤 forecast 태스크가 한다")
-            else:
-                serving.forecast()
+            serving.tick(a.stop_at_month_end, a.result, max_days, a.first_train, a.wait)
     elif a.cmd == "prepare":
         from . import prepare
         prepare.main(a.until)

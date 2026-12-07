@@ -5,12 +5,12 @@
 # 시나리오 (계획서 5장 "5단계 설계 결정")
 #  1) 운영 전: windfc_feed 244틱(2017-12-31 ~ 2018-08-31) → 파이프라인이 묶음 적재, 학습은 8/31 틱에 1~8월 모델(v1) 하나
 #  2) 운영 시작: 이 스크립트가 사람 역할로 1~8월 모델 v1(until 2018-09-01)을 champion으로 지정 → 파이프라인 실행 1번 → 9/1 예측
-#  3) 운영: windfc_feed가 나머지 122틱을 FEED_INTERVAL초(기본 30)마다 하루씩 → 파이프라인이 하루에 한 번씩 실행
-#     (실측·대결 채점·승격, 월말 학습, 다음 날 예측)
+#  3) 운영: windfc_feed가 나머지 122틱을 FEED_INTERVAL초(기본 5)마다 하루씩 → 파이프라인 tick이 도착한 날을 하루씩 이어서 처리
+#     (실측·대결 채점·승격, 다음 날 예측). 월말에는 멈춰 학습한 뒤 다시 실행되어 이어받는다 (0.5.3)
 #  4) check_serving.py: 완전성, 시점 누수, 대결·승격 재현, 예측 재계산, 9월 = 정답, 실측 = 학습 테이블
-# 운영 구간은 122틱 × FEED_INTERVAL초 (기본 30초면 약 1시간). 진행 상황과 하루당 시간을 1분마다 출력
+# 운영 구간은 122틱 × FEED_INTERVAL초 (기본 5초면 약 10분). 진행 상황과 하루당 시간을 1분마다 출력
 set -euo pipefail
-WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.5.2}
+WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.5.3}
 S5="$(cd "$(dirname "$0")" && pwd)"
 . "$S5/../stage4/common.sh"            # NS=airflow, psql_q(Airflow 메타DB), s3tool, DATA_BUCKET, REF 위치(SRC)
 HERE="$(cd "$S5/../stage4" && pwd)"    # s3tool이 stage4/s3tool.py를 쓴다
@@ -20,7 +20,7 @@ WINDFC_ENV=/etc/mlops/windfc.env
 
 REF=${REF:-$SRC/ref/windfc-0.2.0}
 TIMEOUT_MIN=${TIMEOUT_MIN:-300}        # 운영 구간 대기 한도 (분)
-FEED_INTERVAL=${FEED_INTERVAL:-30}     # 운영 구간 틱 간격 (초). 하루 처리 시간보다 길어야 틱이 쌓이지 않는다
+FEED_INTERVAL=${FEED_INTERVAL:-5}      # 운영 구간 틱 간격 (초). windfc_pipeline WAIT(30초)보다 짧게. 처리가 느리면 밀렸다가 따라잡는다
 PF_PORT=15002
 DAGS="'windfc_feed', 'windfc_pipeline'"
 af() { kubectl -n "$NS" exec deploy/$RELEASE-scheduler -c scheduler -- "$@"; }
@@ -104,7 +104,7 @@ if ! golive_done; then
 fi
 pass "운영 시작: champion v$(champion_now), 9/1 예측 8구간"
 
-# 3. 운영 (나머지 틱, 하루에 한 번씩)
+# 3. 운영 (나머지 틱, FEED_INTERVAL초마다 하루씩)
 phase3_done() { [[ $(state_of state/ingest.json last_date) == 2018-12-31 && $(state_of state/train.json last_until) == 2019-01-01 && $(active) == 0 ]]; }
 if ! has_key landing/2018-09-01/manifest.json; then
   log "windfc_feed 실행 (나머지 122틱: 2018-09-01 ~ 2018-12-31, ${FEED_INTERVAL}초 간격)"

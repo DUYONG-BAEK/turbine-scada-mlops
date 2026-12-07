@@ -15,12 +15,13 @@
 import io
 import json
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from . import baseline, db, merge, model, registry, table
+from . import baseline, db, ingest, merge, model, registry, table
 from .common import CAP_KW
 from .ingest import SCADA_STEPS, STATE
 from .store import Store
@@ -220,3 +221,42 @@ def forecast() -> None:
                   g.tz_localize("UTC"), tick.date())
                  for t, p, b, g in zip(rows.t, pred, base, rows.gfs_init_time)])
             print(f"예측 {target:%Y-%m-%d} {role} v{v}: {len(rows)}구간 (GFS {rows.gfs_init_time.iloc[0]:%Y-%m-%d %H} UTC)")
+
+
+def wait_landing(st: Store, last: str, wait: float) -> bool:
+    """last 다음 날의 manifest가 landing/에 올 때까지 최대 wait초 기다린다 (공급기는 manifest를 마지막에 쓴다)"""
+    key = f"landing/{pd.Timestamp(last) + pd.Timedelta(days=1):%Y-%m-%d}/manifest.json"
+    end = time.monotonic() + wait
+    while st.get(key) is None:
+        if time.monotonic() >= end:
+            return False
+        time.sleep(1)
+    return True
+
+
+def tick(stop_at_month_end: bool, result: Path, max_days: int | None, first_train: str | None, wait: float) -> None:
+    """파드 하나로: ingest → daily → 학습할 달이 아니면 forecast (0.5.2).
+    운영 중(max_days = 1, 0.5.3)에는 이것을 하루씩 반복한다: 이미 도착한 날을 이어서 처리하고, 남은 날이 없으면
+    다음 날을 wait초까지 기다린다. 학습할 월말이나 기다림이 끝나면 멈춘다. 하루 단위 순서(채점·승격 → 다음 날 예측)는 같다.
+    파드·Airflow 실행을 띄우는 비용을 여러 날이 나눠 낸다 (계획서 5장 "재생 속도")"""
+    st = Store()
+    done = []
+    while True:
+        t0 = time.monotonic()
+        r = ingest.main(stop_at_month_end, None, max_days, first_train)
+        done += r["processed"]
+        daily(r["processed"])
+        if r["train_until"]:
+            print("학습할 달: 예측은 학습·등록 뒤 forecast 태스크가 한다")
+            break
+        forecast()
+        if r["processed"]:
+            print(f"TICK {r['processed'][-1]}: {time.monotonic() - t0:.1f}초")
+        if max_days != 1 or r["last_date"] is None:  # 운영 전(묶음 적재)은 한 번만
+            break
+        if not r["pending_left"] and not wait_landing(st, r["last_date"], wait):
+            print(f"{wait:g}초 동안 다음 날이 오지 않아 멈춤 (마지막 적재 {r['last_date']})")
+            break
+    r["processed"] = done
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.write_text(json.dumps(r))
