@@ -1,0 +1,8 @@
+# 7단계 드리프트 계산 서비스. windfc 이미지와 따로 둔다: Evidently 0.7.23은 pandas 3에서 import가 실패하고
+# (pandas.core.dtypes.common.infer_dtype_from_object 없음), windfc는 0단계 결과 재현을 위해 pandas 3.1.1을 고정했다
+evidently==0.7.23
+pandas==2.3.3          # Evidently가 동작하는 마지막 pandas 2 (2026-12-07 확인)
+numpy==2.5.5           # windfc와 같은 버전
+scipy==1.18.1          # windfc와 같은 버전
+fastapi==0.165.1       # windfc API와 같은 버전
+uvicorn==0.55.0
