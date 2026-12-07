@@ -138,7 +138,7 @@ def due_until(st: Store, day: pd.Timestamp | None, first_train: str | None = Non
 
 
 def main(stop_at_month_end: bool, result: Path | None, max_days: int | None = None,
-         first_train: str | None = None) -> None:
+         first_train: str | None = None) -> dict:
     st = Store()
     state = json.loads(st.get(STATE) or b"{}")
     last = pd.Timestamp(state["last_date"]) if state.get("last_date") else None
@@ -188,3 +188,4 @@ def main(stop_at_month_end: bool, result: Path | None, max_days: int | None = No
     if result:
         result.parent.mkdir(parents=True, exist_ok=True)
         result.write_text(json.dumps(out))
+    return out

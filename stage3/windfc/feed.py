@@ -5,9 +5,12 @@
 - 그날 데이터가 없는 원천은 파일을 만들지 않는다. 다음 날짜 데이터를 당겨 넣지 않는다
 - 틱마다 manifest.json을 반드시 쓴다 (데이터가 하나도 없어도). 파일을 다 쓴 뒤 마지막에 쓴다
 - 원본 줄을 그대로 옮긴다 (바이트 보존). 하루치 파일 = 원본 헤더 줄 + 그날 줄들
+- interval초 > 0 (0.5.3): 한 파드에서 틱을 interval초 간격으로 보낸다 (k번째 틱 = 시작 + k × interval).
+  시나리오의 하루를 일정한 간격으로 흘려보낸다 (계획서 5장 "재생 속도")
 """
 import io
 import json
+import time
 
 import pandas as pd
 
@@ -50,7 +53,7 @@ def manifest_dates(st: Store) -> list[pd.Timestamp]:
     return [pd.Timestamp(k.split("/")[1]) for k in st.list("landing/") if k.endswith("/manifest.json")]
 
 
-def main(days: int) -> None:
+def main(days: int, interval: float = 0) -> None:
     st = Store()
     parts = {}
     for name, (key, _) in SOURCES.items():
@@ -63,7 +66,10 @@ def main(days: int) -> None:
 
     sent = manifest_dates(st)
     tick = max(sent) + pd.Timedelta(days=1) if sent else first
-    for _ in range(days):
+    t0 = time.monotonic()
+    for i in range(days):
+        if interval and i:
+            time.sleep(max(0.0, t0 + i * interval - time.monotonic()))
         if tick > last:
             print(f"원본 끝 ({last:%Y-%m-%d}). 더 보낼 데이터가 없습니다")
             break
