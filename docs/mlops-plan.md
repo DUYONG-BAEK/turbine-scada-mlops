@@ -12,6 +12,7 @@
 > 수정: 2026-12-07 7단계 설계 결정(결정 대기로 멈춤 → Alertmanager → Airflow HITL, 주입 드리프트, Evidently 별도 서비스), 드리프트 서비스·기준값 분석 도구 작성, 로컬 확인 (5·6장) / 호스트 분석 2회: 재학습 신호 = 28일 풍속 몫 ≥ 12%p, Evidently는 참고 정보, 재학습이 주입 드리프트를 못 고친다는 결과 기록 (5·6장)
 > 수정: 2026-12-07 windfc 0.7.0 (오차 원인 리포트, 판단 대기로 멈춤, `/metrics`·`/alerts`, `windfc_decision` HITL DAG, 공급기 주입), 드리프트 서비스 0.1.1, 7단계 설치·검증 스크립트 작성, 로컬 확인 (5·6장)
 > 수정: 2026-12-08 0.7.0 호스트 `stage7/verify.sh natural --reset`·`inject --reset` 통과 → 7단계 완료 (5·6장)
+> 수정: 2026-12-08 7단계 종료 정리: 6장 7단계 계획 대비 구현 결과, 지난 계획 문구(7단계 진단 컬럼, 7장 재학습 신호)에 변경 표시, 프로젝트 구조에 stage5·stage7·windfc_decision 추가 (5·6·7장)
 > 목적: GS풍력발전 ML 엔지니어(MLOps) 포지션 대비 학습 + AWS 없이 오픈소스로 MLOps 스택을 직접 조립해 보기
 > 환경: Rocky Linux 9 / 16코어 / 64GB RAM
 
@@ -544,7 +545,7 @@
 | `trial_day` | (challenger_version, day) | 날짜별: 센 날인지(8구간 모두 실측), 양쪽 그날 NMAE, 승자(같으면 champion) |
 
 - 설계 결정 표와 다른 점: 기준선 예측은 별도 테이블 대신 `forecast.base_kw` 컬럼으로 둔다 (키가 같고 곡선이 그 행의 모델 버전에 딸려 있음). 대결은 날짜별(`trial_day`)과 요약(`trial`)으로 나눴다. 요약은 Grafana에서 승격 이력을 보여 주는 데 쓴다 (MLflow는 Grafana가 읽지 못함)
-- 7단계 진단 컬럼(터빈 실측 풍속, ERA5)은 7단계에서 추가한다
+- 7단계 진단 컬럼(터빈 실측 풍속, ERA5)은 7단계에서 추가한다 → (2026-12-08) 0.7.0에서 터빈 실측 풍속 `actual.wind_ms`와 예측에 쓴 GFS 풍속 `forecast.gfs_ws`만 추가했다. ERA5는 쓰지 않았다 (아래 6장 7단계 "구현 결과")
 - 파이프라인이 쓰는 Postgres 드라이버(psycopg 3.3.9)는 windfc 0.5.0 이미지에 추가했다
 - **확인 (`stage5/verify-db.sh`)**: ① 테이블 4개, 소유자 `windfc` ② `windfc`로 비밀번호 접속: 시간대 UTC, 같은 키 upsert가 덮어씀(트랜잭션을 되돌려 데이터는 남기지 않음) ③ `windfc_ro`: 읽기 가능, 쓰기 거부(permission denied) ④ `airflow` 네임스페이스 파드에서 Secret `windfc-db`로 접속 (이미지는 1단계의 `localhost:5000/smoke/postgres:17`)
 - 호스트 (2026-12-05): `install-db.sh` → `verify-db.sh` ①~④ 통과 (파드 접속 결과 `windfc|0`)
@@ -821,6 +822,13 @@ D일 실측이 다 모이는 D+1에 D일 3시간 구간 8개를 대상으로 만
   - 모델이 기준선보다 나쁜 날이 여러 날 이어지면 재학습 트리거 (Evidently 입력 드리프트 신호와 함께 판단)
   - (2026-12-07 수정) 실제 데이터 분석 결과 기준선 비교와 Evidently 점수로는 예보 쪽 변화를 잡지 못해, 재학습 신호를 "최근 28일 풍속 몫 평균 ≥ 12%p"로 바꿨다. 기준선 비교는 리포트 항목으로만 남긴다 (5장 "7단계 설계 결정")
 - 참고 수치(EDA): 정상 구간에서 변환 오차는 NMAE 2~4% 수준이고, 나머지 대부분은 풍속 예측 쪽이다.
+- **구현 결과 (2026-12-08, windfc 0.7.0, 5장 "windfc 0.7.0")**: 위 계획과 다른 점
+  - 리포트는 틱 X(X일 실측 적재 직후)에 X일을 만든다. 원인 = 풍속 예측 몫·터빈 몫 중 절댓값 평균이 큰 쪽
+  - 알고리즘 점검(\|P − A\| vs \|B − A\|)은 일별 NMAE·기준선 NMAE로 리포트에 남기고 트리거에는 쓰지 않는다
+  - 예보 vs 대표성(GFS − ERA5, ERA5 − 터빈)은 구현하지 않았다. 대신 참고 드리프트로 (터빈 풍속 − GFS 풍속) 분포를 Evidently로 본다
+  - Grafana는 풍속 몫·터빈 몫을 나란히 놓은 일별 막대 + NMAE 선 (`stage7/grafana/windfc-report.json`). 누적 막대가 아니라 두 몫의 크기를 비교하는 모양으로 했다
+  - "터빈" 원인 날의 정비 알림은 만들지 않았다. 리포트·대시보드의 분류와 비정상 구간 수로만 남는다
+  - "풍속 예측이 하루만 크면 조치하지 않는다"는 28일 평균 신호가 대신한다
 
 ### 미결정 사항
 - [x] **예측 타깃(horizon)**: **하루 전(day-ahead) 예측**으로 확정. 근거와 정의는 7장 "문제 정의"
@@ -1029,7 +1037,7 @@ D일 실측이 다 모이는 D+1에 D일 3시간 구간 8개를 대상으로 만
 | 하한 (실측 풍속을 알 때) | 약 4% | 예보가 완벽해도 남는 변환·터빈 오차 |
 
 - 0단계 판단: 평균만 보지 않고 9개월 모두 기준선보다 낮은지, 제도 지표(cf10 22.31 → 19.65%, hit8 25.27 → 29.15%, 정산금 +10%)도 나은지 확인했다
-- 운영(7단계): 매일 이길 필요는 없다. 하루치는 우연에 흔들리므로 "여러 날 연속 기준선보다 나쁨"을 재학습 신호로 쓴다
+- 운영(7단계): 매일 이길 필요는 없다. 하루치는 우연에 흔들리므로 "여러 날 연속 기준선보다 나쁨"을 재학습 신호로 쓴다 → (2026-12-07 분석 후 변경) 기준선도 같은 GFS를 써서 예보 쪽 변화를 못 잡으므로, 재학습 신호는 "최근 28일 풍속 몫 평균 ≥ 12%p" (5장 "7단계 설계 결정")
 - 모델 교체(6단계): 기준선보다 낮은 것은 최소 조건이고, 실제 승인 기준은 현재 운영 모델(champion)보다 나은가다
 
 **고정값 요약 (windfc 0.2.0)**: 사람이 정한 "정의"다. 바꿀 때만 바뀐다. 위 NMAE는 이 정의와 데이터로 학습·평가한 "결과"다 (데이터·피처·하이퍼파라미터가 바뀌면 같이 바뀜. 같은 입력이면 바이트까지 재현)
@@ -1090,7 +1098,9 @@ turbine-scada-mlops/
 ├── stage0/                         # train/eda.py, prep/make_table_3h.py, baseline/baselines_3h.py, train/train_lgbm_3h.py (기록용 사본, 실행은 /data/mlops에서)
 ├── stage1/  stage2/  stage3/       # /data/stage에서 옮김. stage3-0.1.0은 넣지 않음
 ├── stage4/                         # Airflow 설치·검증 스크립트, 재생 검증
-└── dags/                           # git-sync가 Airflow에 연결하는 폴더: windfc_feed.py, windfc_pipeline.py, windfc_tasks.py(공용), windfc_smoke.py(설치 확인용)
+├── stage5/                         # DB·API·Grafana(kube-prometheus-stack) 설치, schema.sql, 재생 검증(verify.sh, check_*.py), k8s/, grafana/
+├── stage7/                         # 드리프트 서비스(monitor/, build-monitor.sh), 기준값 분석(analyze.*), 설치·검증(install.sh, verify.sh, hitl.py), k8s/, grafana/, tests/
+└── dags/                           # git-sync가 Airflow에 연결하는 폴더: windfc_feed.py, windfc_pipeline.py, windfc_decision.py(7단계 사람 판단), windfc_tasks.py(공용), windfc_smoke.py(설치 확인용)
 ```
 
 ### 실행 방법
