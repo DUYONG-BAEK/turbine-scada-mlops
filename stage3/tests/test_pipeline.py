@@ -164,7 +164,7 @@ for name, src in [("scada", "T1.csv"), ("gfs", "gfs.csv"), ("era5", "era5.csv")]
 merge.main(SRC / "T1.csv", SRC / "era5.csv", SRC / "gfs.csv", ref / "merged_full.csv")
 check(Path("archive/merged_2018_10min.csv").read_bytes() == (ref / "merged_full.csv").read_bytes(), "병합 CSV 전체 = 원본으로 만든 병합")
 
-# ---------- 3c) 0.4.0 --max-days: 운영 중에는 실행 1번 = 1일
+# ---------- 3c) 0.4.0 --max-days: 운영 중에는 한 번에 하루
 st3 = new_store("daily")
 feed.main(5)
 r = ingest_run(max_days=1)
