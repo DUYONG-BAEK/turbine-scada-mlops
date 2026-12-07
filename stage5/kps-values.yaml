@@ -1,5 +1,6 @@
 # kube-prometheus-stack 값 (install-grafana.sh가 쓴다). 차트 기본값과 다른 것만 적는다.
 # 5단계는 Grafana만 쓴다. Prometheus·Alertmanager는 7단계(드리프트 알림)에서 쓰려고 지금 함께 설치한다 (계획서 5장)
+# 7단계: alertmanager.config (판단 대기 알림 → windfc-api 웹훅). 알림 규칙은 stage7/k8s/alert.yaml
 
 grafana:
   # 관리자 계정: install-grafana.sh가 /etc/mlops/grafana.env로 만든 Secret. 차트가 만들게 두면 upgrade마다 비밀번호가 바뀔 수 있다
@@ -33,3 +34,24 @@ kubeProxy:
   enabled: false
 kubeEtcd:
   enabled: false
+
+# 7단계 (계획서 5장 "7단계 설계 결정"): 판단 대기 알림만 windfc-api /alerts로 보낸다 (→ Airflow windfc_decision DAG).
+# 나머지 알림(차트 기본 규칙)은 받을 곳이 없어 "null". 웹훅이 실패(502)하면 Alertmanager가 다시 보낸다.
+# 같은 날 알림이 반복돼도 DAG 실행 id(decision-<day>)가 같아 한 번만 실행된다
+alertmanager:
+  config:
+    route:
+      receiver: "null"
+      group_by: [alertname, day]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 10m
+      routes:
+        - receiver: windfc-decision
+          matchers: ['alertname = "WindfcDecisionPending"']
+    receivers:
+      - name: "null"
+      - name: windfc-decision
+        webhook_configs:
+          - url: http://windfc-api.windfc.svc.cluster.local:8000/alerts
+            send_resolved: false

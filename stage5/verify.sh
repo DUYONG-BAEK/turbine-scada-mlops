@@ -13,7 +13,7 @@
 # 5)·6) 전에 stage5/install-api.sh, stage5/install-grafana.sh. 재생이 끝난 뒤 다시 실행하면 1)~3)은 건너뛰고 확인만 한다
 # 운영 구간은 122틱 × FEED_INTERVAL초 (기본 5초면 약 10분). 진행 상황과 하루당 시간을 1분마다 출력
 set -euo pipefail
-WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.6.0}
+WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.7.0}
 S5="$(cd "$(dirname "$0")" && pwd)"
 . "$S5/../stage4/common.sh"            # NS=airflow, psql_q(Airflow 메타DB), s3tool, DATA_BUCKET, REF 위치(SRC)
 HERE="$(cd "$S5/../stage4" && pwd)"    # s3tool이 stage4/s3tool.py를 쓴다

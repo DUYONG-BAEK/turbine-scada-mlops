@@ -19,7 +19,7 @@ import pandas as pd
 sys.path.insert(0, sys.argv[1])
 ROOT = Path(tempfile.mkdtemp(prefix="windfc-tick-"))
 os.environ["WINDFC_STORE"] = f"file://{ROOT}/store"
-from windfc import feed, ingest, serving, table  # noqa: E402
+from windfc import feed, ingest, report, serving, table  # noqa: E402
 from windfc.store import Store  # noqa: E402
 
 rng = np.random.default_rng(3)
@@ -53,6 +53,7 @@ for name, df in [("scada", t1), ("gfs", gfs), ("era5", era5)]:
 calls = []
 serving.daily = lambda days: calls.append(("daily", list(days)))
 serving.forecast = lambda: calls.append(("forecast", json.loads(st.get(ingest.STATE))["last_date"]))
+report.pending_now = lambda: None  # 0.7.0: 판단 대기 확인 (DB) — 이 테스트는 대기 없음
 out = ROOT / "result.json"
 
 

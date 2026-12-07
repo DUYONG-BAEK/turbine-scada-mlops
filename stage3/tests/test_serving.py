@@ -1,4 +1,5 @@
 """windfc 0.5.0 실측 계산 테스트 (가짜 데이터). 하루치 SCADA로 만든 3시간 실측 = 학습 테이블의 같은 구간 (값 문자열 비교).
+0.7.0: 터빈 실측 풍속(wind_ms) = 학습 테이블 diag_wind도 같이 비교.
 lightgbm·mlflow가 설치된 환경(windfc 이미지, 개발 venv)에서 실행. DB·MLflow 서버는 필요 없다.
 
 python -I stage3/tests/test_serving.py $PWD/stage3
@@ -39,7 +40,8 @@ t = table.read(d / "table.csv")
 header, days = feed.split("scada", (d / "T1.csv").read_bytes())
 a = pd.concat([serving.actual_blocks(header + b"".join(days[x]) if x in days else None, x)
                for x in pd.date_range("2018-01-01", "2018-02-28")], ignore_index=True)
-exp = t[["t", "target", "n_obs", "valid", "abnormal"]].rename(columns={"t": "target_time", "target": "actual_kw"})
+exp = t[["t", "target", "n_obs", "valid", "abnormal", "diag_wind"]].rename(
+    columns={"t": "target_time", "target": "actual_kw", "diag_wind": "wind_ms"})  # wind_ms: 0.7.0 터빈 실측 풍속
 same = a.to_csv(index=False) == exp.to_csv(index=False)
 print(("PASS  " if same else "FAIL  ") + f"하루치 실측 = 학습 테이블 ({len(a)}구간, n_obs=0 {int((a.n_obs == 0).sum())}개, "
       f"invalid {int((~a.valid).sum())}개, 비정상 {int(a.abnormal.sum())}개)")

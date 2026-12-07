@@ -1,0 +1,277 @@
+{
+ "uid": "windfc-report",
+ "title": "windfc 오차 원인·재학습 판단 (7단계)",
+ "tags": [
+  "windfc"
+ ],
+ "timezone": "utc",
+ "schemaVersion": 39,
+ "version": 1,
+ "editable": false,
+ "refresh": "",
+ "time": {
+  "from": "2018-09-01T00:00:00.000Z",
+  "to": "2019-01-01T00:00:00.000Z"
+ },
+ "templating": {
+  "list": []
+ },
+ "annotations": {
+  "list": []
+ },
+ "panels": [
+  {
+   "id": 1,
+   "type": "timeseries",
+   "title": "일별 오차 분해 (설비용량 대비 %)",
+   "description": "P = champion 예측, A = 실측, C(w) = 학습 정상 구간의 터빈 풍속 → 출력 곡선. 풍속 예측 몫 = 평균 |P − C(w)|, 터빈 몫 = 평균 |C(w) − A| (실측이 있는 구간). 큰 쪽이 그날의 원인. 선 = champion NMAE",
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "windfc-pg"
+   },
+   "gridPos": {
+    "h": 9,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "windfc-pg"
+     },
+     "editorMode": "code",
+     "format": "time_series",
+     "rawQuery": true,
+     "rawSql": "SELECT day::timestamptz AS \"time\", mae_wind AS \"풍속 예측 몫\", mae_turb AS \"터빈 몫\", nmae_model AS \"NMAE\"\nFROM daily_report\nWHERE $__timeFilter(day::timestamptz)\nORDER BY 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "decimals": 2,
+     "min": 0,
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 70,
+      "lineWidth": 1,
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "NMAE"
+      },
+      "properties": [
+       {
+        "id": "custom.drawStyle",
+        "value": "line"
+       },
+       {
+        "id": "custom.lineWidth",
+        "value": 2
+       },
+       {
+        "id": "custom.fillOpacity",
+        "value": 0
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 2,
+   "type": "timeseries",
+   "title": "재학습 신호: 최근 28일 풍속 예측 몫 평균 (%p)",
+   "description": "평균 (P − C(w)), 부호 있음. 음수 = 예보 풍속이 낮아 예측이 실제 바람보다 작음. |신호| ≥ 12%p이면 판단 대기 (판단 후 28일은 다시 내지 않음). 실측 출력을 쓰지 않아 터빈 정지에는 흔들리지 않는다",
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "windfc-pg"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 16,
+    "x": 0,
+    "y": 9
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "windfc-pg"
+     },
+     "editorMode": "code",
+     "format": "time_series",
+     "rawQuery": true,
+     "rawSql": "SELECT day::timestamptz AS \"time\", signal AS \"신호\"\nFROM daily_report\nWHERE $__timeFilter(day::timestamptz)\nORDER BY 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "decimals": 2,
+     "min": -20,
+     "max": 20,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "thresholdsStyle": {
+       "mode": "line+area"
+      }
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "red",
+        "value": null
+       },
+       {
+        "color": "transparent",
+        "value": -12
+       },
+       {
+        "color": "red",
+        "value": 12
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 3,
+   "type": "timeseries",
+   "title": "참고: 풍속 잔차 드리프트",
+   "description": "최근 14일 (터빈 풍속 − GFS 풍속) 분포와 champion 학습 구간의 차이 (Evidently 정규화 Wasserstein). 트리거가 아니다. 계절에 따라 크게 움직인다",
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "windfc-pg"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 9
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "windfc-pg"
+     },
+     "editorMode": "code",
+     "format": "time_series",
+     "rawQuery": true,
+     "rawSql": "SELECT day::timestamptz AS \"time\", resid_drift AS \"드리프트\"\nFROM daily_report\nWHERE $__timeFilter(day::timestamptz)\nORDER BY 1"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 3,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "id": 4,
+   "type": "table",
+   "title": "재학습 판단",
+   "description": "판단 대기 기록과 사람의 선택 (Airflow windfc_decision). 기간 선택과 무관하게 전체",
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "windfc-pg"
+   },
+   "gridPos": {
+    "h": 6,
+    "w": 24,
+    "x": 0,
+    "y": 17
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "windfc-pg"
+     },
+     "editorMode": "code",
+     "format": "table",
+     "rawQuery": true,
+     "rawSql": "SELECT day AS \"신호 날짜\", round(signal::numeric, 2) AS \"신호 %p\", round(resid_drift::numeric, 3) AS \"참고 드리프트\",\n       status AS \"상태\", created_at AS \"기록\", decided_at AS \"판단\", 'v' || retrain_version AS \"재학습 모델\"\nFROM decision\nORDER BY day"
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "type": "table",
+   "title": "일별 리포트",
+   "description": "원인이 '터빈'인 날은 비정상(정지·출력 제한) 구간 수와 함께 본다",
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "windfc-pg"
+   },
+   "gridPos": {
+    "h": 10,
+    "w": 24,
+    "x": 0,
+    "y": 23
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "windfc-pg"
+     },
+     "editorMode": "code",
+     "format": "table",
+     "rawQuery": true,
+     "rawSql": "SELECT day AS \"날짜\", 'v' || model_version AS \"champion\", cause AS \"원인\", n_valid AS \"valid\", n_abn AS \"비정상\",\n       round(nmae_model::numeric, 2) AS \"NMAE\", round(nmae_base::numeric, 2) AS \"기준선\",\n       round(mae_wind::numeric, 2) AS \"풍속 몫\", round(mae_turb::numeric, 2) AS \"터빈 몫\",\n       round(signal::numeric, 2) AS \"신호\"\nFROM daily_report\nWHERE $__timeFilter(day::timestamptz)\nORDER BY day DESC"
+    }
+   ]
+  }
+ ]
+}

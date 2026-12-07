@@ -66,16 +66,17 @@ def actual_blocks(scada: bytes | None, day: pd.Timestamp) -> pd.DataFrame:
     b = table.round_floats(b[b.index < day + pd.Timedelta(days=1)])  # 붙인 빈 칸의 구간을 버림
     b = csv_roundtrip(b, parse_dates=["t"])
     return pd.DataFrame({"target_time": b.t, "actual_kw": b.target, "n_obs": b.n_obs,
-                         "valid": b.valid, "abnormal": b.abnormal})
+                         "valid": b.valid, "abnormal": b.abnormal, "wind_ms": b.diag_wind})  # wind_ms: 7단계 진단 (0.7.0)
 
 
 def write_actual(conn, a: pd.DataFrame) -> None:
-    rows = [(r.target_time.tz_localize("UTC"), None if pd.isna(r.actual_kw) else float(r.actual_kw),
-             int(r.n_obs), bool(r.valid), bool(r.abnormal)) for r in a.itertuples()]
+    num = lambda v: None if pd.isna(v) else float(v)  # noqa: E731
+    rows = [(r.target_time.tz_localize("UTC"), num(r.actual_kw), int(r.n_obs), bool(r.valid), bool(r.abnormal), num(r.wind_ms))
+            for r in a.itertuples()]
     conn.cursor().executemany(
-        """INSERT INTO actual VALUES (%s, %s, %s, %s, %s)
+        """INSERT INTO actual (target_time, actual_kw, n_obs, valid, abnormal, wind_ms) VALUES (%s, %s, %s, %s, %s, %s)
            ON CONFLICT (target_time) DO UPDATE SET actual_kw = EXCLUDED.actual_kw, n_obs = EXCLUDED.n_obs,
-             valid = EXCLUDED.valid, abnormal = EXCLUDED.abnormal""", rows)
+             valid = EXCLUDED.valid, abnormal = EXCLUDED.abnormal, wind_ms = EXCLUDED.wind_ms""", rows)
 
 
 def open_trial_row(conn) -> tuple | None:
@@ -139,8 +140,10 @@ def score_day(conn, day: pd.Timestamp) -> None:
     print(f"대결 결과 v{ch_v}: {result} ({wins}승/{TRIAL_DAYS}일, 센 날 {days[0]} ~ {days[-1]})")
 
 
-def daily(days: list[str]) -> None:
-    """적재한 날마다(날짜 순서) 실측 8구간을 쓰고 대결을 채점한다"""
+def daily(days: list[str]) -> bool:
+    """적재한 날마다(날짜 순서) 실측 8구간을 쓰고 대결을 채점한 뒤 일별 리포트·재학습 신호를 본다 (0.7.0).
+    판단 대기를 기록했으면 True (그 뒤 날은 처리하지 않는다. 운영 중에는 하루씩 오므로 남는 날이 없다)"""
+    from . import report
     st = Store()
     for d in days:
         day = pd.Timestamp(d)
@@ -149,6 +152,9 @@ def daily(days: list[str]) -> None:
             write_actual(conn, a)
             print(f"실측 {d}: valid {int(a.valid.sum())}/8구간")
             score_day(conn, day)
+            if report.check_rule(conn, day, report.day_report(conn, day)):
+                return True
+    return False
 
 
 def open_trial(version: int, until: str) -> None:
@@ -215,6 +221,7 @@ def forecast() -> None:
         print(f"예측 안 함: 틱 {last}의 GFS 회차가 없습니다 (데이터 끝)")
         return
     rows = day_rows(gfs, target)
+    ws = [None if pd.isna(w) else float(w) for w in rows.ws]  # 입력 GFS 100m 풍속 (7단계 참고 드리프트, 0.7.0)
     with db.connect() as conn:
         roles = [("champion", champ)]
         tr = open_trial_row(conn)
@@ -223,13 +230,14 @@ def forecast() -> None:
         for role, v in roles:
             pred, base = predict_day(rows, *load_version(v))
             conn.cursor().executemany(
-                """INSERT INTO forecast VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """INSERT INTO forecast (target_time, role, model_version, pred_kw, base_kw, gfs_init_time, tick, gfs_ws)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (target_time, role) DO UPDATE SET model_version = EXCLUDED.model_version,
                      pred_kw = EXCLUDED.pred_kw, base_kw = EXCLUDED.base_kw, gfs_init_time = EXCLUDED.gfs_init_time,
-                     tick = EXCLUDED.tick""",
+                     tick = EXCLUDED.tick, gfs_ws = EXCLUDED.gfs_ws""",
                 [(t.tz_localize("UTC"), role, v, float(p), None if b is None or pd.isna(b) else float(b),
-                  g.tz_localize("UTC"), tick.date())
-                 for t, p, b, g in zip(rows.t, pred, base, rows.gfs_init_time)])
+                  g.tz_localize("UTC"), tick.date(), w)
+                 for t, p, b, g, w in zip(rows.t, pred, base, rows.gfs_init_time, ws)])
             print(f"예측 {target:%Y-%m-%d} {role} v{v}: {len(rows)}구간 (GFS {rows.gfs_init_time.iloc[0]:%Y-%m-%d %H} UTC)")
 
 
@@ -248,25 +256,39 @@ def tick(stop_at_month_end: bool, result: Path, max_days: int | None, first_trai
     """파드 하나로: ingest → daily → 학습할 달이 아니면 forecast (0.5.2).
     운영 중(max_days = 1, 0.5.3)에는 이것을 하루씩 반복한다: 이미 도착한 날을 이어서 처리하고, 남은 날이 없으면
     다음 날을 wait초까지 기다린다. 학습할 월말이나 기다림이 끝나면 멈춘다. 하루 단위 순서(채점·승격 → 다음 날 예측)는 같다.
-    파드·Airflow 실행을 띄우는 비용을 여러 날이 나눠 낸다 (계획서 5장 "재생 속도")"""
+    파드·Airflow 실행을 띄우는 비용을 여러 날이 나눠 낸다 (계획서 5장 "재생 속도")
+    0.7.0: 사람 판단 대기가 있으면 아무것도 하지 않는다. X일 리포트에서 판단 대기가 생기면 X+1일 예측까지 하고 멈춘다
+    (공급기가 보낸 날은 landing/에 쌓이고, 판단 뒤 windfc_decision DAG가 파이프라인을 다시 실행하면 이어서 처리한다)"""
+    from . import report
     st = Store()
-    done = []
+    p = report.pending_now()
+    if p is not None:
+        print(f"판단 대기 중 ({p[0]}, 28일 풍속 몫 {p[1]:.2f}%p): 적재하지 않음. windfc_decision DAG에서 사람이 고르면 이어간다")
+        out = {"processed": [], "last_date": None, "month_end": None, "train_until": None, "pending_left": 0,
+               "paused": f"{p[0]}"}
+        result.parent.mkdir(parents=True, exist_ok=True)
+        result.write_text(json.dumps(out))
+        return
+    done, paused = [], None
     while True:
         t0 = time.monotonic()
         r = ingest.main(stop_at_month_end, None, max_days, first_train)
         done += r["processed"]
-        daily(r["processed"])
+        if daily(r["processed"]):
+            paused = r["processed"][-1]
         if r["train_until"]:
             print("학습할 달: 예측은 학습·등록 뒤 forecast 태스크가 한다")
             break
         forecast()
         if r["processed"]:
             print(f"TICK {r['processed'][-1]}: {time.monotonic() - t0:.1f}초")
+        if paused:
+            break
         if max_days != 1 or r["last_date"] is None:  # 운영 전(묶음 적재)은 한 번만
             break
         if not r["pending_left"] and not wait_landing(st, r["last_date"], wait):
             print(f"{wait:g}초 동안 다음 날이 오지 않아 멈춤 (마지막 적재 {r['last_date']})")
             break
-    r["processed"] = done
+    r["processed"], r["paused"] = done, paused
     result.parent.mkdir(parents=True, exist_ok=True)
     result.write_text(json.dumps(r))
