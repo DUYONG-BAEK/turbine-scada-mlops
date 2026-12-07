@@ -7,8 +7,8 @@ set -euo pipefail
 
 MON_NS=monitoring
 RELEASE=kps
-# 차트 버전: 처음 설치할 때 정한 버전을 고정한다. 비어 있으면 저장소의 최신 버전으로 설치하고 그 번호를 출력한다
-KPS_CHART_VERSION=${KPS_CHART_VERSION:-}
+# 차트 버전: 첫 설치(2026-12-07) 때 저장소 최신으로 정해 고정 (operator v0.95.2). 비우면 최신으로 설치하고 번호를 출력한다
+KPS_CHART_VERSION=${KPS_CHART_VERSION-94.5.0}
 GRAFANA_ENV=/etc/mlops/grafana.env
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml   # helm이 k3s 클러스터를 보게 한다
 command -v helm >/dev/null || die "helm이 없습니다 (stage4/install.sh가 설치한다)"

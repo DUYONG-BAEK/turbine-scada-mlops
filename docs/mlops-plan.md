@@ -636,7 +636,7 @@
   - `check_serving.py` 전 항목 통과. champion 이력 v1(9/1~) → v2(10/11~) → v4(12/9~), 대결 결과, 9~12월 NMAE(LightGBM 17.18%, 기준선 19.56%)가 0.5.2와 같다
   - 하루 순수 처리 시간(tick 로그 `TICK` 초)은 따로 모으지 않았다. 공급 간격 5초 아래인 것만 확인됨
 
-### windfc 0.6.0: API (2026-12-07 작성, 로컬 확인. 호스트 확인 전)
+### windfc 0.6.0: API (2026-12-07 작성, 로컬 확인. 호스트: 빌드·회귀·설치 통과, `stage5/verify.sh` 전)
 5단계 설계의 실시간 추론 경로. 요청이 오면 S3의 GFS 회차와 지금의 `champion`으로 바로 계산한다 (DB의 배치 결과를 읽지 않음).
 
 | 변경 | 내용 |
@@ -671,10 +671,12 @@
 - `check_api.py`: 로컬 uvicorn(주기 2초)·MLflow·Postgres로 실행, 전 항목 통과 8초. 음성 대조: DB 예측 한 구간을 0.01kW 바꾸면 ②가 실패
 - 기존 `test_serving.py`·`test_tick.py`·`test_pipeline.py` 통과 (배치 forecast를 나눈 영향 없음)
 
-### 5단계 Grafana (`stage5/install-grafana.sh`, 2026-12-07 작성. 호스트 설치 전)
+**호스트 (2026-12-07)**: `stage3/build.sh` 성공(`pip check` 이상 없음, 0.5.3과 패키지 버전 같음 + fastapi 0.165.1·uvicorn 0.55.0) → `IMAGE=localhost:5000/windfc:0.6.0 REF=/data/mlops/ref/windfc-0.2.0 stage3/verify.sh` 통과 (1)~5) 0단계·0.2.0 기준과 동일, 회귀 없음) → `stage5/install-api.sh` 성공 (rollout 완료). API 응답 확인은 `stage5/verify.sh`에서
+
+### 5단계 Grafana (`stage5/install-grafana.sh`, 2026-12-07 작성·호스트 설치. `stage5/verify.sh` 전)
 | 항목 | 값 |
 |---|---|
-| 차트 | `prometheus-community/kube-prometheus-stack`. 버전은 첫 설치 때 저장소 최신으로 정하고(스크립트가 번호 출력) 이후 `KPS_CHART_VERSION`으로 고정해 여기에 기록한다. 작성 환경에서 차트 저장소에 접근하지 못해 미리 정하지 못했다 |
+| 차트 | `prometheus-community/kube-prometheus-stack` **94.5.0** (operator v0.95.2). 작성 환경에서 차트 저장소에 접근하지 못해 첫 설치(2026-12-07) 때 저장소 최신으로 정하고 `KPS_CHART_VERSION` 기본값으로 고정했다 |
 | k8s | 네임스페이스 `monitoring`, 릴리스 `kps`. Prometheus·Alertmanager도 설치되지만 7단계에서 쓴다 |
 | 관리자 | `/etc/mlops/grafana.env`(root 600, 처음에만 생성) → Secret `grafana-admin` |
 | 데이터 소스 | `windfc` (uid `windfc-pg`): `postgres.infra.svc.cluster.local:5432` DB `windfc`, 읽기 role `windfc_ro`. 비밀번호가 있어 Secret `windfc-datasource`(라벨 `grafana_datasource=1`)로 넣고 사이드카가 읽는다 |
@@ -686,6 +688,8 @@
 - 데이터 소스·대시보드는 매번 git과 Secret에서 다시 만들므로 Grafana 저장소(PVC)는 끈다
 - **검증 (`stage5/verify.sh` 6단계, `check_grafana.py`)**: ① Grafana 상태, 데이터 소스 접속(health) ② 배포된 대시보드 = git(패널 제목·SQL) ③ 패널마다 Grafana가 대시보드 기간으로 SQL을 실행해 행이 나옴 ④ 기간 NMAE 표시 = DB에서 따로 계산한 값, 대결 표 행 수 = DB
 - **로컬 확인 (2026-12-07)**: 패널 SQL 6개를 PostgreSQL 16의 가짜 데이터로 실행(Grafana 시간 매크로를 바꿔 넣음) → 모두 행이 나옴. `check_grafana.py`는 Grafana HTTP API를 흉내 낸 임시 서버(쿼리를 Postgres에서 실행)로 전 항목 통과, 음성 대조: 배포본의 분모를 3,619로 바꾸면 ②·④ 실패. **Grafana 자체·차트 값·사이드카 동작은 로컬에서 확인하지 못했다** (작업 환경에서 Grafana·차트 저장소 접근이 막힘) → 호스트 설치에서 처음 확인
+- **호스트 설치 (2026-12-07)**: `install-grafana.sh` 성공. 차트 94.5.0 설치(릴리스 `kps` deployed), Grafana·operator·kube-state-metrics rollout 완료. 사이드카가 데이터 소스·대시보드를 읽었는지와 패널 데이터는 `stage5/verify.sh`의 `check_grafana.py`에서 확인
+- 차트 설치 메시지(NOTES)는 차트가 만든 Secret `kps-grafana`의 비밀번호를 안내하지만, 이 설치는 `grafana-admin`(= `/etc/mlops/grafana.env`)을 쓴다
 
 ### CI/CD 결정 (2026-12-07): 필요성은 정리하고, 구현은 수동 절차로
 **결정: CI/CD 자동화(GitHub Actions 러너, Argo CD)는 구현하지 않는다.** 지금처럼 사람이 호스트에서 정해진 순서로 빌드·검증·배포한다. 다만 필요성과 이 프로젝트에서 실제로 겪은 사례를 근거로 남긴다 (실제 서비스라면 도입할 것, 면접 4-5 질문 대비).
@@ -726,7 +730,7 @@
 | 2 | k3s 위에 MLflow 서버 배포 (`stage2/install.sh`) | `stage2/verify.sh` 통과: 파드 안에서 run·모델 등록·alias 로드, run은 Postgres에, 모델은 SeaweedFS에 저장됨 | ✅ 완료 (MLflow 3.18.0. 첫 run `b7409470…`, 모델 `stage2-smoke` v1 → `champion`) |
 | 3 | 코드를 전처리·학습·추론 모듈로 분리, 컨테이너 이미지 빌드 | 컨테이너 실행 결과가 0단계(`reports/lgbm/preds_3h.csv`)와 동일 | ✅ 완료 (`windfc:0.1.0`. 결과 6개 파일 바이트 동일 + 저장 모델의 12월 추론 = expanding 12월 fold) / 0.2.0: 판정 기준 상수화 + 설비용량 3,600, 검증 통과 |
 | 4 | Airflow DAG: 수집 → 검증 → 학습 → 평가 → 레지스트리 등록 | 2018년 재생 후 `stage4/verify.sh` 통과: 누적 데이터·테이블이 정답과 같고, 4~12월용 모델 9개의 해당 월 예측이 정답 expanding과 같음. 데이터가 없는 날에도 날짜가 진행되고 누락이 기록됨 (5장 "4단계 설계 결정") | ✅ 완료 (2026-12-04. Airflow 3.2.2, 1년 재생 28분, 파이프라인 실행 10번 성공, MLflow `windfc-lgbm` v1~v10, 4~12월 평가 = 정답) |
-| 5 | FastAPI 서빙(`champion` alias), 배치 예측(매일 D일 3시간 구간 8개) → Postgres → Grafana, 7일 대결 승격 규칙 (5장 "5단계 설계 결정") | `curl`로 예측 확인, 대시보드 표시. 2018년 재생 후 `stage5/verify.sh` 통과: 승격 판단에 시점 누수 없음, 기록으로 재계산 가능, 9/1~12/31 매일 예측 | ⏳ (재생 호스트 검증 통과: 2026-12-07 windfc 0.5.3, `stage5/verify.sh` 운영 구간 12분, `check_serving.py` 전 항목. API(windfc 0.6.0)·Grafana 작성·로컬 확인 2026-12-07, 호스트 설치·`stage5/verify.sh` 남음) |
+| 5 | FastAPI 서빙(`champion` alias), 배치 예측(매일 D일 3시간 구간 8개) → Postgres → Grafana, 7일 대결 승격 규칙 (5장 "5단계 설계 결정") | `curl`로 예측 확인, 대시보드 표시. 2018년 재생 후 `stage5/verify.sh` 통과: 승격 판단에 시점 누수 없음, 기록으로 재계산 가능, 9/1~12/31 매일 예측 | ⏳ (재생 호스트 검증 통과: 2026-12-07 windfc 0.5.3, `stage5/verify.sh` 운영 구간 12분, `check_serving.py` 전 항목. API(windfc 0.6.0)·Grafana 작성·로컬 확인, 호스트 빌드·회귀·설치 통과 2026-12-07. `stage5/verify.sh --reset` 남음) |
 | 6 | 배포·롤백. (2026-12-07) CI/CD 자동화는 구현하지 않고 수동 배포 절차로 (필요성·사례·절차는 5장 "CI/CD 결정"). 승인 기준은 5단계로 앞당김 | alias를 되돌리면 이전 모델로 롤백 (5단계 `check_api.py` ④에서 확인) | ⏳ (5단계 호스트 검증과 함께 확인) |
 | 7 | Prometheus·Grafana, Evidently 드리프트 감지, **일별 오차 원인 분해 리포트** → 재학습 트리거 | 인위적으로 넣은 드리프트에 알림·재학습 동작. 인위적 정지는 리포트에서 "터빈"으로 분류되고 재학습은 안 일어남 | ⏳ |
 
