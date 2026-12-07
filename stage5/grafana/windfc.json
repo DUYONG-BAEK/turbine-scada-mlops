@@ -1,0 +1,278 @@
+{
+  "uid": "windfc",
+  "title": "windfc 발전량 예측 (5단계)",
+  "tags": [
+    "windfc"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "",
+  "time": {
+    "from": "2018-09-01T00:00:00.000Z",
+    "to": "2019-01-01T00:00:00.000Z"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "실측 vs 예측 (3시간 평균, kW)",
+      "description": "실측: actual (8구간 모두 valid일 때만 값). champion·기준선: 그날의 champion과 그 버전에 딸린 GFS+풍향 곡선. challenger: 7일 대결 기간에만",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "windfc-pg"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "windfc-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH t AS (SELECT target_time FROM actual UNION SELECT target_time FROM forecast)\nSELECT t.target_time AS \"time\",\n       a.actual_kw AS \"실측\", c.pred_kw AS \"champion\", c.base_kw AS \"기준선\", h.pred_kw AS \"challenger\"\nFROM t\nLEFT JOIN actual a ON a.target_time = t.target_time\nLEFT JOIN forecast c ON c.target_time = t.target_time AND c.role = 'champion'\nLEFT JOIN forecast h ON h.target_time = t.target_time AND h.role = 'challenger'\nWHERE $__timeFilter(t.target_time)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatt",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "일별 NMAE (%)",
+      "description": "valid 구간만. NMAE = 평균 |예측 − 실측| / 3600kW × 100. 하루 성적은 우연에 흔들리므로 여러 날 추세로 본다 (7단계)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "windfc-pg"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "windfc-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('day', a.target_time) AS \"time\",\n       avg(abs(c.pred_kw - a.actual_kw)) / 3600 * 100 AS \"champion\",\n       avg(abs(c.base_kw - a.actual_kw)) / 3600 * 100 AS \"기준선\"\nFROM actual a\nJOIN forecast c ON c.target_time = a.target_time AND c.role = 'champion'\nWHERE a.valid AND $__timeFilter(a.target_time)\nGROUP BY 1\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "기간 NMAE (%)",
+      "description": "선택한 기간의 valid 구간 전체. 기준선은 GFS 풍속이 없는 구간을 뺀 평균 (check_serving.py 참고 출력과 같은 계산)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "windfc-pg"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "windfc-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT avg(abs(c.pred_kw - a.actual_kw)) / 3600 * 100 AS \"champion\",\n       avg(abs(c.base_kw - a.actual_kw)) / 3600 * 100 AS \"기준선\"\nFROM actual a\nJOIN forecast c ON c.target_time = a.target_time AND c.role = 'champion'\nWHERE a.valid AND $__timeFilter(a.target_time)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "none",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "champion 모델 버전",
+      "description": "대상일마다 예측한 champion의 MLflow 버전 (승격·롤백 이력)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "windfc-pg"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "windfc-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT target_time AS \"time\", model_version AS \"champion 버전\"\nFROM forecast\nWHERE role = 'champion' AND $__timeFilter(target_time)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "7일 대결",
+      "description": "challenger마다 한 행. 7일(8구간 모두 실측이 있는 날) 중 4승 이상이면 승격. 기간 선택과 무관하게 전체",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "windfc-pg"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "windfc-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT 'v' || challenger_version AS \"challenger\", 'v' || champion_version AS \"champion\",\n       start_day AS \"첫날\", wins AS \"승\", counted_days AS \"센 날\", decided_tick AS \"판단 틱\",\n       coalesce(result, '진행 중') AS \"결과\"\nFROM trial\nORDER BY challenger_version"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "대결 날짜별",
+      "description": "센 날: 8구간 모두 실측이 있는 날. 오차가 같으면 champion 승",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "windfc-pg"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "windfc-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT day AS \"날짜\", 'v' || challenger_version AS \"challenger\", counted AS \"센 날\",\n       round(champion_nmae::numeric, 2) AS \"champion NMAE\", round(challenger_nmae::numeric, 2) AS \"challenger NMAE\",\n       winner AS \"승자\"\nFROM trial_day\nWHERE $__timeFilter(day::timestamptz)\nORDER BY day, challenger_version"
+        }
+      ]
+    }
+  ]
+}

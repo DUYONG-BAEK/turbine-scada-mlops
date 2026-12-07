@@ -8,6 +8,7 @@
 > 수정: 2026-12-04 5단계 사전 결정: 운영 시작 4/1(첫 champion 수동 지정), 4/1부터 하루 1회 실행, 7일 대결 승격 규칙(6단계에서 앞당김), 기준선 = champion의 학습 데이터, API·Postgres·Grafana 범위, 시점 기준 검증 (5·6장) / windfc 0.4.0 작성·검증 (2026-12-05 호스트 통과, 5장) / 5단계 DB 설치·확인 (2026-12-05 호스트 통과, 5장)
 > 수정: 2026-12-05 windfc 0.5.0 + 5단계 DAG 작성, 로컬 재생 확인 (틱 순서를 대결 채점 → 학습으로 수정, 5장) / 운영 시작을 4/1 → 9/1로 변경 (재생 시간 단축, 5장) / 운영 전 학습 없음(첫 학습 = 1~8월), windfc 0.5.1 `--first-train` (5장) / 재생 속도: 하루 2분 측정 → tick·LocalExecutor·간격 공급, windfc 0.5.2 (5장)
 > 수정: 2026-12-07 0.5.2 호스트 재생 통과(운영 구간 66분, 실행 1번 12.8초) / 재생 속도 2: 5초 간격, tick이 도착한 날을 이어서 처리, windfc 0.5.3 (5장) / 0.5.3 호스트 재생 통과(운영 구간 12분, 하루당 5초, 5장) / 실행 단위 결정·DAG 설명·5단계 상태 갱신 (5·6장)
+> 수정: 2026-12-07 CI/CD는 구현하지 않고 수동 절차로 (필요성·겪은 사례·절차, 5·6장) / API alias 확인 주기 10초·run_id 비교 결정, windfc 0.6.0 API·5단계 Grafana 작성, 로컬 확인 (5·6장)
 > 목적: GS풍력발전 ML 엔지니어(MLOps) 포지션 대비 학습 + AWS 없이 오픈소스로 MLOps 스택을 직접 조립해 보기
 > 환경: Rocky Linux 9 / 16코어 / 64GB RAM
 
@@ -192,7 +193,7 @@
 | MWAA | Airflow (Helm, KubernetesExecutor) | 관리형 업그레이드 |
 | SageMaker 실험·레지스트리 | MLflow (Postgres + SeaweedFS) | – |
 | SageMaker 엔드포인트 | FastAPI + K8s Deployment | 오토스케일링 엔드포인트 |
-| CodePipeline | GitHub Actions + Argo CD (미정) | – |
+| CodePipeline | 수동 절차 (GitHub Actions + Argo CD는 구현하지 않음, 5장 "CI/CD 결정") | – |
 | CloudWatch | Prometheus + Grafana | – |
 | SageMaker Model Monitor | Evidently | – |
 | IAM/IRSA | ServiceAccount + Secret | IAM 역할 연동 |
@@ -472,7 +473,7 @@
 | 승격 | 아래 "7일 대결" 규칙으로 자동 (원래 6단계 범위를 앞당김) | 등록 시점에는 새 모델이 더 나은지 잴 데이터가 없다. 두 모델이 모두 처음 보는 데이터로 비교해야 한다 |
 | 기준선 예측 | champion과 같은 학습 데이터로 만든 GFS+풍향 곡선. 매월 학습할 때 곡선을 만들어 모델과 같은 MLflow run에 저장하고, 매일 그날 champion에 딸린 곡선으로 예측 | 같은 데이터를 준 단순 곡선보다 모델이 나은지 보는 공정한 알고리즘 점검 (7단계). 오래된 champion은 대결과 7단계 드리프트 감지가 잡는다 |
 | API | 요청이 오면 S3의 GFS 회차와 `champion`으로 바로 계산 (배치와 같은 피처 코드) | 실시간 추론 경로. 저장된 배치 결과를 읽기만 하는 API와 구분 |
-| API의 모델 교체 | 주기적으로 `champion` alias를 확인해 바뀌면 다시 불러옴 (간격은 구현 때 정함) | alias를 되돌리면 재배포 없이 롤백된다 (6단계 완료 조건) |
+| API의 모델 교체 | 주기적으로 `champion` alias를 확인해 바뀌면 다시 불러옴. (2026-12-07 결정) 주기 10초, 버전 번호가 아니라 run_id로 비교 (아래 "windfc 0.6.0") | alias를 되돌리면 재배포 없이 롤백된다 (6단계 완료 조건) |
 | Postgres | champion·challenger 예측(모델 버전·역할 컬럼), 실측 3시간 값, 기준선 예측, 대결 결과(날짜별 양쪽 오차·승자). 전용 DB·role (MLflow·Airflow와 같은 방식), 시각은 `TIMESTAMPTZ`, 같은 날을 다시 실행해도 같은 결과(upsert) | Grafana 실측·예측 비교, 대결 과정 표시, 7단계 리포트 입력 |
 | Grafana | kube-prometheus-stack을 지금 설치 (Prometheus는 7단계에서 사용). Postgres를 데이터 소스로 추가, 대시보드 JSON은 git으로 관리 | 7단계에서 다시 설치하지 않는다 |
 
@@ -560,7 +561,7 @@
 | `ingest --one-day-if-champion` | champion이 있으면(운영 중) 한 번에 하루만 적재. 0.5.3부터 `tick`이 이것을 하루씩 반복한다 |
 | `ingest --first-train D` (0.5.1) | 학습 기준일이 D 전인 월말은 멈추지도 학습하지도 않는다. DAG는 `FIRST_TRAIN = "2018-09-01"` |
 
-- **DAG** (현재 0.5.3, 아래 "재생 속도"·"재생 속도 2"): `tick → has_training → prepare → train → register → evaluate_prev → forecast → has_more → 다시 실행`. `tick`은 windfc 파드 하나에서 적재 → 실측·대결 → 다음 날 예측을 하루씩 반복하고, 학습할 월말이면 예측 없이 멈춘다. 그 달만 학습 태스크와 `forecast`가 실행된다. 남은 날이 있거나 학습했으면 다시 실행한다. 태스크는 LocalExecutor, windfc 작업은 KubernetesPodOperator 파드. 파드는 Secret `windfc-env`(S3·MLflow)와 `windfc-db`(DB)를 모두 받는다. 이미지 `windfc:0.5.3`
+- **DAG** (현재 0.5.3, 아래 "재생 속도"·"재생 속도 2"): `tick → has_training → prepare → train → register → evaluate_prev → forecast → has_more → 다시 실행`. `tick`은 windfc 파드 하나에서 적재 → 실측·대결 → 다음 날 예측을 하루씩 반복하고, 학습할 월말이면 예측 없이 멈춘다. 그 달만 학습 태스크와 `forecast`가 실행된다. 남은 날이 있거나 학습했으면 다시 실행한다. 태스크는 LocalExecutor, windfc 작업은 KubernetesPodOperator 파드. 파드는 Secret `windfc-env`(S3·MLflow)와 `windfc-db`(DB)를 모두 받는다. 이미지 `windfc:0.6.0` (0.6.0은 API 추가, 파이프라인은 MLflow 연결 실패를 "champion 없음"으로 보지 않는 것만 다름)
   - 처음(0.5.0)에는 `ingest → daily → has_training → … → forecast(none_failed)`로 단계마다 파드였고, 0.5.2에서 `tick` 하나로 합쳤다
 - **실측**: 학습 테이블과 같은 함수(`table.scada_blocks`)로 하루치 SCADA만 집계한다. 처음에는 1년 테이블과 77구간에서 소수 넷째 자리가 1 달랐다. 원인은 pandas 그룹 평균이 컬럼에 NaN이 있을 때와 없을 때 다른 합산 경로를 써서 마지막 비트가 다른 것. 1년 테이블에는 항상 NaN이 있으므로 하루치에도 다음 날 00:00 빈 슬롯(NaN)을 하나 붙여 같은 경로를 타게 했다 → 2,920구간 모두 같음. `stage3/tests/test_serving.py`가 가짜 데이터(하루 전체·일부 누락 포함)로 확인한다
 - **채점**: 그날 실측 valid 8구간이 모두 있어야 센다. 양쪽 예측을 `target_time` 순서로 더해(합산 순서 고정) NMAE = 평균 |예측−실측| / 3,600 × 100. challenger 예측의 모델 버전이 대결 버전과 다르면 오류. champion 쪽 버전은 확인하지 않는다 (대결 중 수동 롤백 허용)
@@ -635,6 +636,85 @@
   - `check_serving.py` 전 항목 통과. champion 이력 v1(9/1~) → v2(10/11~) → v4(12/9~), 대결 결과, 9~12월 NMAE(LightGBM 17.18%, 기준선 19.56%)가 0.5.2와 같다
   - 하루 순수 처리 시간(tick 로그 `TICK` 초)은 따로 모으지 않았다. 공급 간격 5초 아래인 것만 확인됨
 
+### windfc 0.6.0: API (2026-12-07 작성, 로컬 확인. 호스트 확인 전)
+5단계 설계의 실시간 추론 경로. 요청이 오면 S3의 GFS 회차와 지금의 `champion`으로 바로 계산한다 (DB의 배치 결과를 읽지 않음).
+
+| 변경 | 내용 |
+|---|---|
+| `api.py` (새 모듈), `api` 명령 | FastAPI. `GET /forecast?date=D`: 전날 12 UTC 회차(`raw/gfs/<D-1>.csv`)로 D일 8구간 LightGBM·기준선 예측, 응답에 모델 버전·run_id·GFS 회차. `GET /model`: 들고 있는 champion과 마지막 alias 확인 결과. `GET /health`: 프로브 |
+| `serving.day_rows`, `predict_day` | 배치 `forecast`의 피처·예측 부분을 떼어 API와 같이 쓴다 (학습·서빙 불일치 방지). 배치 결과는 그대로 |
+| `registry.champion_model_version` | MLflow가 "없음"이라고 답한 경우(등록 모델 없음 `RESOURCE_DOES_NOT_EXIST`, alias 없음 `INVALID_PARAMETER_VALUE`)만 None, 연결 실패는 예외. `champion_version`도 이것을 쓴다 |
+| requirements | `fastapi==0.165.1`, `uvicorn==0.55.0` (mlflow-skinny 의존성으로 이미 들어 있던 버전을 고정) |
+| 배포 (`stage5/install-api.sh`, `stage5/k8s/api.yaml`) | 네임스페이스 `windfc`, Deployment·Service `windfc-api:8000`, uid 10001. Secret `windfc-api-env` (저장소·MLflow, 4단계 `windfc-env`와 같은 값. DB 접속 정보 없음). 접속 `kubectl -n windfc port-forward svc/windfc-api 18000:8000` |
+
+- **지난 날짜**: 지금의 champion으로 다시 계산한다. 그날 실제로 쓰인 예측(그날의 champion)은 DB `forecast`에 있고 Grafana가 보여 준다. 그래서 "curl 응답 = DB" 확인은 지금 champion이 예측한 마지막 대상일로 한다
+- **오류 응답**: champion 없음 503, 전날 회차가 적재되지 않음 404 (적재된 데이터만 쓴다: 시점 원칙), 날짜 형식 422
+
+**alias 확인 주기: 10초 (2026-12-07 결정)**
+- 시나리오는 재생뿐이고 2018-12-31에 끝난다. API 확인은 재생이 끝난 뒤(alias가 고정된 상태)에만 하고, 마지막 승격(12/9 틱)은 재생이 끝나기 몇 분 전이다. 주기가 영향을 주는 곳은 롤백 확인에서 검증이 기다리는 시간뿐이라 짧게 둔다
+- 재생 중에 API를 부르면 하루 5초라 시나리오로 최대 2일 늦게 따라간다. 재생 중 API 응답은 검증 대상이 아니고, API는 원래 "지금의 champion으로 계산"이라 늦게 따라가도 새로운 종류의 불일치는 생기지 않는다
+- 확인 한 번이 MLflow 장애로 오래 매달리지 않게 재시도 2번·시간 제한 10초 (`k8s/api.yaml`. MLflow 기본은 7번·120초)
+
+**주기와 별개로 막은 것**
+| 문제 | 대응 | 확인 |
+|---|---|---|
+| `stage5/verify.sh --reset`은 등록 모델을 지운다 → 다음 재생의 버전 번호가 v1부터 다시. API가 이전 재생의 v4를 들고 있고 새 재생도 v4가 champion으로 끝나면, 번호 비교로는 "안 바뀜"으로 보고 지워진 모델로 응답한다 | 버전 번호가 아니라 **run_id**로 비교 | `test_api.py` 5): 등록 모델을 지우고 다른 모델을 v1로 다시 등록 → 다시 불러옴. 음성 대조: 번호 비교로 바꾸면 이 항목만 실패 |
+| reset 직후 ~ 8/31 틱은 champion이 없다 | MLflow가 "없음"이라고 답하면 모델을 내려놓고 503, 계속 확인 | `test_api.py` 1)·6), `check_api.py` 5) |
+| MLflow에 닿지 않을 때 | 들고 있던 모델로 계속 응답, `/model`에 오류 표시. 예전 `champion_version`은 모든 MLflow 오류를 "없음"으로 봐서 **파이프라인도** MLflow가 잠깐 죽으면 운영 전으로 판단했다(그날 예측을 조용히 건너뛰고, `--one-day-if-champion`이 묶음 적재). 이제는 tick·forecast가 실패해 DAG에 드러난다 | `test_api.py` 4) |
+| 검증이 정해진 시간만 기다리면 느리거나 불안정 | 응답과 `/model`에 버전·run_id를 넣고, 검증은 그 값이 alias와 같아질 때까지 기다린다 (최대 `API_WAIT` 60초) | `check_api.py` 1)·4)·5) |
+| 롤백 확인이 alias를 바꾼 채 끝나면 `check_serving.py` ③(현재 alias)이 다음 실행에서 실패 | `check_api.py`는 `check_serving.py` 다음에 실행하고, 실패해도(`finally`) alias를 원래 버전으로 되돌린 뒤 API가 따라왔는지 확인. alias는 `MlflowClient`로 직접 옮긴다 (`windfc champion`은 `champion_reason` 태그를 남겨 재생 기록을 바꿈) | `check_api.py` 마지막 항목 |
+
+**검증 (`stage5/verify.sh` 5단계, `check_api.py`)**: ① API champion = alias(버전·run_id) ② `curl /forecast` = 같은 날 DB champion 예측 (값까지) ③ 적재 안 된 회차 404, 날짜 형식 422 ④ 롤백: alias를 첫 champion(운영 시작 모델 v1)으로 옮기면 재배포 없이 API가 바뀌고, 9/1 응답 = 그날 DB champion 예측 ⑤ alias 삭제 → 503 ⑥ 원래 alias로 되돌림
+
+**로컬 확인 (2026-12-07, 통과)**
+- `stage3/tests/test_api.py` (새 테스트, 가짜 데이터, 로컬 MLflow 3.18.0 서버(sqlite)·PostgreSQL 16): 위 표 항목과 응답 = 배치 `forecast`가 쓴 DB 행 = `predict` 명령 경로(모델 파일), alias 이동·롤백, 확인 주기 0.5초로 띄우면 0.5초 안에 따라감
+- `check_api.py`: 로컬 uvicorn(주기 2초)·MLflow·Postgres로 실행, 전 항목 통과 8초. 음성 대조: DB 예측 한 구간을 0.01kW 바꾸면 ②가 실패
+- 기존 `test_serving.py`·`test_tick.py`·`test_pipeline.py` 통과 (배치 forecast를 나눈 영향 없음)
+
+### 5단계 Grafana (`stage5/install-grafana.sh`, 2026-12-07 작성. 호스트 설치 전)
+| 항목 | 값 |
+|---|---|
+| 차트 | `prometheus-community/kube-prometheus-stack`. 버전은 첫 설치 때 저장소 최신으로 정하고(스크립트가 번호 출력) 이후 `KPS_CHART_VERSION`으로 고정해 여기에 기록한다. 작성 환경에서 차트 저장소에 접근하지 못해 미리 정하지 못했다 |
+| k8s | 네임스페이스 `monitoring`, 릴리스 `kps`. Prometheus·Alertmanager도 설치되지만 7단계에서 쓴다 |
+| 관리자 | `/etc/mlops/grafana.env`(root 600, 처음에만 생성) → Secret `grafana-admin` |
+| 데이터 소스 | `windfc` (uid `windfc-pg`): `postgres.infra.svc.cluster.local:5432` DB `windfc`, 읽기 role `windfc_ro`. 비밀번호가 있어 Secret `windfc-datasource`(라벨 `grafana_datasource=1`)로 넣고 사이드카가 읽는다 |
+| 대시보드 | `stage5/grafana/windfc.json`(git) → ConfigMap `windfc-dashboards`(라벨 `grafana_dashboard=1`). uid `windfc`, 기간 2018-09-01 ~ 2019-01-01 UTC. JSON을 고치고 스크립트를 다시 실행하면 갱신 |
+| k3s 맞춤 | controller-manager·scheduler·proxy·etcd 수집을 끈다 (k3s는 한 프로세스라 엔드포인트가 없어 항상 TargetDown) |
+| UI | `kubectl -n monitoring port-forward svc/kps-grafana 13000:80` → `http://localhost:13000` |
+
+- **패널**: 실측 vs 예측(champion·기준선·challenger, 3시간 kW) / 일별 NMAE(champion·기준선, valid 구간) / 기간 NMAE / champion 모델 버전(승격·롤백 이력) / 7일 대결 표 / 대결 날짜별 표. NMAE 분모는 SQL 안의 3,600 (`common.CAP_KW`)
+- 데이터 소스·대시보드는 매번 git과 Secret에서 다시 만들므로 Grafana 저장소(PVC)는 끈다
+- **검증 (`stage5/verify.sh` 6단계, `check_grafana.py`)**: ① Grafana 상태, 데이터 소스 접속(health) ② 배포된 대시보드 = git(패널 제목·SQL) ③ 패널마다 Grafana가 대시보드 기간으로 SQL을 실행해 행이 나옴 ④ 기간 NMAE 표시 = DB에서 따로 계산한 값, 대결 표 행 수 = DB
+- **로컬 확인 (2026-12-07)**: 패널 SQL 6개를 PostgreSQL 16의 가짜 데이터로 실행(Grafana 시간 매크로를 바꿔 넣음) → 모두 행이 나옴. `check_grafana.py`는 Grafana HTTP API를 흉내 낸 임시 서버(쿼리를 Postgres에서 실행)로 전 항목 통과, 음성 대조: 배포본의 분모를 3,619로 바꾸면 ②·④ 실패. **Grafana 자체·차트 값·사이드카 동작은 로컬에서 확인하지 못했다** (작업 환경에서 Grafana·차트 저장소 접근이 막힘) → 호스트 설치에서 처음 확인
+
+### CI/CD 결정 (2026-12-07): 필요성은 정리하고, 구현은 수동 절차로
+**결정: CI/CD 자동화(GitHub Actions 러너, Argo CD)는 구현하지 않는다.** 지금처럼 사람이 호스트에서 정해진 순서로 빌드·검증·배포한다. 다만 필요성과 이 프로젝트에서 실제로 겪은 사례를 근거로 남긴다 (실제 서비스라면 도입할 것, 면접 4-5 질문 대비).
+
+**CI/CD가 하는 일과 러너**
+- CI/CD는 "코드 변경 → 테스트 → 이미지 빌드·푸시 → 배포"를 정해진 순서로 자동 실행한다. GitHub Actions에서는 workflow 파일에 순서를 적고, 그 작업을 실제로 실행하는 컴퓨터가 **러너**다
+- 이 프로젝트의 배포 대상(로컬 레지스트리 `localhost:5000`, k3s API)은 LAN에도 열려 있지 않아 GitHub 클라우드 러너가 닿지 못한다. 그래서 러너 위치가 별도 결정이 된다: 호스트 셀프호스트 러너 / k3s 안 러너(Actions Runner Controller) / GitHub 러너 + GHCR + Argo CD(클러스터가 끌어오는 pull 방식) / 터널. 공개 저장소에 셀프호스트 러너를 붙이면 fork PR 코드가 호스트에서 실행될 수 있어 실행 조건 제한이 필요하다
+
+**이 프로젝트에서 겪은 사례 (수동 절차의 약점)**
+| 사례 | 무슨 일이 있었나 | CI/CD가 있었다면 |
+|---|---|---|
+| 머지와 이미지 빌드 순서 (0.5.3, 2026-12-07) | git-sync는 main 머지 후 30초 안에 DAG를 클러스터에 넣는데, DAG가 가리키는 `windfc:0.5.3` 이미지는 사람이 나중에 빌드했다. 그사이 DAG 실행이 없어 영향이 없었을 뿐이다 (위 "재생 속도 2" 호스트 검증) | 이미지 빌드·푸시가 끝나야 DAG가 배포되는 순서를 workflow가 지킨다 |
+| 설정 변경과 DAG 머지 순서 (0.5.2, 2026-12-05) | DAG가 LocalExecutor를 쓰게 바꾸면서 "Helm 설정을 먼저 바꾸고 DAG를 머지"해야 했다 (반대면 DAG import 오류). 순서는 계획서 메모로만 지켰다 | 인프라 변경 → DAG 배포를 한 파이프라인의 단계로 묶는다 |
+| 이미지 태그를 여러 곳에서 손으로 올림 | 버전마다 `windfc/__init__.py`, `stage3/build.sh`, `dags/windfc_tasks.py`, `stage5/verify.sh`, (0.6.0부터) `stage5/install-api.sh`를 같이 고친다. 하나라도 빠지면 다른 이미지로 돈다 | 태그를 한 곳(커밋 등)에서 만들어 모든 곳에 넣는다 |
+| 클러스터에 배포된 DAG가 어느 버전인지 | `stage5/verify.sh`가 시작할 때 메타DB의 DAG 소스로 확인한다. 처음 쓴 `airflow tasks list` 확인은 스케줄러 컨테이너에서 실패해 바꿨다 (2026-12-05) | 배포 단계가 배포한 버전을 기록한다 |
+| 회귀 확인을 사람이 실행 | 버전마다 `stage3/tests/*.py`(가짜 데이터)와 `stage3/verify.sh`(0.2.0 기준 결과와 바이트 비교)를 사람이 돌린다 | PR마다 자동 실행, 통과해야 머지 |
+
+**구현하지 않는 이유**
+- 6단계 완료 조건 "alias를 되돌리면 이전 모델로 롤백"은 모델 교체(MLflow alias) 문제라 CI/CD 없이 5단계 API로 확인한다 (`check_api.py` ④)
+- 1인 프로젝트이고 배포 대상이 호스트 하나라, 위 사례는 아래 순서를 지키면 막을 수 있다
+- 러너를 붙이는 비용(공개 저장소 보안 제한, 또는 GHCR·Argo CD로 이미지 경로 변경 + 실제 데이터 검증은 여전히 호스트)이 이 규모에서 얻는 것보다 크다
+
+**수동 배포 절차 (CI/CD 대신 지키는 순서)**: windfc 버전을 올릴 때
+1. 작업 브랜치에서 이미지 태그를 위 파일 전부에서 바꾼다 (`grep -rn "windfc:<이전 버전>"`으로 남은 곳 확인). 로컬 테스트 `stage3/tests/*.py`
+2. 호스트의 작업 브랜치 클론에서 `stage3/build.sh` → `IMAGE=<새 이미지> REF=/data/mlops/ref/windfc-0.2.0 stage3/verify.sh` (회귀)
+3. Helm 값·Secret이 바뀌면 해당 install 스크립트를 먼저 실행
+4. 그다음 PR 머지 (git-sync가 DAG를 배포한다. 이미지가 레지스트리에 있는 상태)
+5. API 이미지 교체(`stage5/install-api.sh`) → `stage5/verify.sh` (시작할 때 배포된 DAG·API 이미지를 확인)
+
 ---
 
 ## 6. 구현 단계
@@ -646,8 +726,8 @@
 | 2 | k3s 위에 MLflow 서버 배포 (`stage2/install.sh`) | `stage2/verify.sh` 통과: 파드 안에서 run·모델 등록·alias 로드, run은 Postgres에, 모델은 SeaweedFS에 저장됨 | ✅ 완료 (MLflow 3.18.0. 첫 run `b7409470…`, 모델 `stage2-smoke` v1 → `champion`) |
 | 3 | 코드를 전처리·학습·추론 모듈로 분리, 컨테이너 이미지 빌드 | 컨테이너 실행 결과가 0단계(`reports/lgbm/preds_3h.csv`)와 동일 | ✅ 완료 (`windfc:0.1.0`. 결과 6개 파일 바이트 동일 + 저장 모델의 12월 추론 = expanding 12월 fold) / 0.2.0: 판정 기준 상수화 + 설비용량 3,600, 검증 통과 |
 | 4 | Airflow DAG: 수집 → 검증 → 학습 → 평가 → 레지스트리 등록 | 2018년 재생 후 `stage4/verify.sh` 통과: 누적 데이터·테이블이 정답과 같고, 4~12월용 모델 9개의 해당 월 예측이 정답 expanding과 같음. 데이터가 없는 날에도 날짜가 진행되고 누락이 기록됨 (5장 "4단계 설계 결정") | ✅ 완료 (2026-12-04. Airflow 3.2.2, 1년 재생 28분, 파이프라인 실행 10번 성공, MLflow `windfc-lgbm` v1~v10, 4~12월 평가 = 정답) |
-| 5 | FastAPI 서빙(`champion` alias), 배치 예측(매일 D일 3시간 구간 8개) → Postgres → Grafana, 7일 대결 승격 규칙 (5장 "5단계 설계 결정") | `curl`로 예측 확인, 대시보드 표시. 2018년 재생 후 `stage5/verify.sh` 통과: 승격 판단에 시점 누수 없음, 기록으로 재계산 가능, 9/1~12/31 매일 예측 | ⏳ (재생 호스트 검증 통과: 2026-12-07 windfc 0.5.3, `stage5/verify.sh` 운영 구간 12분, `check_serving.py` 전 항목. API·Grafana 남음) |
-| 6 | CI/CD: 이미지 빌드 → 배포, 롤백 (CI 환경은 추후 결정). 승인 기준은 5단계로 앞당김 | alias를 되돌리면 이전 모델로 롤백 | ⏳ |
+| 5 | FastAPI 서빙(`champion` alias), 배치 예측(매일 D일 3시간 구간 8개) → Postgres → Grafana, 7일 대결 승격 규칙 (5장 "5단계 설계 결정") | `curl`로 예측 확인, 대시보드 표시. 2018년 재생 후 `stage5/verify.sh` 통과: 승격 판단에 시점 누수 없음, 기록으로 재계산 가능, 9/1~12/31 매일 예측 | ⏳ (재생 호스트 검증 통과: 2026-12-07 windfc 0.5.3, `stage5/verify.sh` 운영 구간 12분, `check_serving.py` 전 항목. API(windfc 0.6.0)·Grafana 작성·로컬 확인 2026-12-07, 호스트 설치·`stage5/verify.sh` 남음) |
+| 6 | 배포·롤백. (2026-12-07) CI/CD 자동화는 구현하지 않고 수동 배포 절차로 (필요성·사례·절차는 5장 "CI/CD 결정"). 승인 기준은 5단계로 앞당김 | alias를 되돌리면 이전 모델로 롤백 (5단계 `check_api.py` ④에서 확인) | ⏳ (5단계 호스트 검증과 함께 확인) |
 | 7 | Prometheus·Grafana, Evidently 드리프트 감지, **일별 오차 원인 분해 리포트** → 재학습 트리거 | 인위적으로 넣은 드리프트에 알림·재학습 동작. 인위적 정지는 리포트에서 "터빈"으로 분류되고 재학습은 안 일어남 | ⏳ |
 
 - 4단계부터는 2018년 데이터를 **하루치씩 흘려보내** 매일 새 데이터가 들어오는 상황을 흉내 낸다 (JD의 "데이터 수집·적재" 경험). 하루 단위 = GFS 1회차(D-1 12 UTC, D일 예보) + D-1일 SCADA 실측. 공급 방식(공급기 + manifest + 도착 트리거)은 5장 "4단계 설계 결정".
@@ -684,7 +764,7 @@ D일 실측이 다 모이는 D+1에 D일 3시간 구간 8개를 대상으로 만
 - [x] **코드 관리·DAG 배포**: GitHub 저장소 + git-sync (5장 "4단계 설계 결정")
 - [x] **재학습 주기**: 월 1회, 데이터 날짜 기준, 학습 최소 3개월 (5장 "4단계 설계 결정")
 - [x] **데이터 저장 위치**: 파이프라인 데이터는 SeaweedFS CSV, Postgres는 5단계 예측·7단계 요약 (근거는 5장 "4단계 설계 결정")
-- [ ] **CI 환경**: 저장소는 GitHub로 정했다(2026-12-04). CI를 어디서 실행할지(GitHub Actions 러너가 로컬 레지스트리·k3s에 닿는 방법 등)는 6단계 전에 결정
+- [x] **CI 환경**: (2026-12-07) CI/CD 자동화는 하지 않는다. 필요성과 겪은 사례, 러너 선택지, 대신 지키는 수동 배포 절차는 5장 "CI/CD 결정"
 - [x] **누락 날짜·ERA5·S3 계정**: 프로젝트 시계는 날짜 단위, 없는 날은 넣지 않음 / ERA5는 즉시 공개 가정 / 1단계 S3 계정 재사용 (5장 "재생 규칙")
 - [x] **4단계 설계**: 공급기 + manifest + 도착 트리거, 미처리 날짜 모두 처리, 처리 단위, 검증 실패 시 동작, 평가·`challenger` 범위, DAG 밖 정답 비교, KubernetesPodOperator, 메타DB, 원격 로깅, windfc 0.3.0 (5장 "4단계 설계 결정")
 - [x] **4단계 설치**: git-sync(공개 저장소, 인증 없음), 저장소 구조, KubernetesExecutor, 래퍼로 파일 전달, 공급기 DAG + Asset + 수동 실행 (5장 "4단계 설계 결정" 설치 결정)

@@ -22,6 +22,7 @@
   tick          ingest → daily → (학습할 달이 아니면) forecast를 한 파드에서 (0.5.2, DAG가 쓴다. 옵션은 ingest와 같음)
                 운영 중에는 도착한 날을 하루씩 이어서 처리, 남은 날이 없으면 --wait초까지 다음 날을 기다림 (0.5.3)
   register는 등록 뒤 champion이 있으면 7일 대결을 시작한다
+  api           FastAPI 서버: 요청한 대상일을 GFS 회차와 지금의 champion으로 바로 예측 (0.6.0, 저장소·MLflow 사용, DB 안 씀)
 
 경로 기본값은 0단계와 같은 상대 경로(작업 폴더 기준)다.
 """
@@ -103,6 +104,11 @@ def main() -> None:
     g.add_argument("--until", help="학습 기준일 태그로 버전을 찾음 (예: 2018-04-01 = 1~3월 학습)")
     p.add_argument("--reason", default="수동 지정")
 
+    p = sub.add_parser("api")
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--refresh", type=float, default=10, help="champion alias 확인 주기(초)")
+
     p = sub.add_parser("evaluate-prev")
     p.add_argument("--table", type=Path, default="archive/table_3h.csv")
     p.add_argument("--until", required=True, help="이번 학습 기준일. 직전 버전은 한 달 전 기준")
@@ -151,6 +157,9 @@ def main() -> None:
     elif a.cmd == "champion":
         from . import registry
         registry.set_champion(a.version or registry.version_by_until(a.until), a.reason)
+    elif a.cmd == "api":
+        from . import api
+        api.main(a.host, a.port, a.refresh)
     elif a.cmd == "evaluate-prev":
         from . import registry
         registry.evaluate_prev(a.table, a.until, a.out)

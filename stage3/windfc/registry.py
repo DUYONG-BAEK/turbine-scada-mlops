@@ -58,15 +58,26 @@ def register(table_csv: Path, model_path: Path, until: str, curve_path: Path | N
     return int(version)
 
 
-def champion_version() -> int | None:
-    """지금 champion alias가 가리키는 버전. 없으면 None (운영 시작 전)"""
+def champion_model_version():
+    """지금 champion alias가 가리키는 ModelVersion. 없으면 None (운영 시작 전, --reset으로 등록 모델을 지운 뒤).
+    MLflow에 닿지 않으면 예외를 그대로 낸다 (0.6.0). 예전에는 모든 MlflowException을 "없음"으로 봐서, MLflow가 잠깐
+    죽으면 파이프라인이 운영 전으로 판단했다(예측 건너뜀, --one-day-if-champion이 묶음 적재)
+    서버가 답한 "없음": 등록 모델이 없으면 RESOURCE_DOES_NOT_EXIST, alias가 없으면 INVALID_PARAMETER_VALUE (MLflow 3.18)"""
     from mlflow import MlflowClient
-    from mlflow.exceptions import MlflowException
+    from mlflow.exceptions import RestException
 
     try:
-        return int(MlflowClient().get_model_version_by_alias(NAME, CHAMPION).version)
-    except MlflowException:
-        return None
+        return MlflowClient().get_model_version_by_alias(NAME, CHAMPION)
+    except RestException as e:  # 서버가 답한 오류만. 연결 실패는 RestException이 아님 (INTERNAL_ERROR MlflowException)
+        if e.error_code in ("RESOURCE_DOES_NOT_EXIST", "INVALID_PARAMETER_VALUE"):
+            return None
+        raise
+
+
+def champion_version() -> int | None:
+    """지금 champion alias가 가리키는 버전. 없으면 None (운영 시작 전)"""
+    mv = champion_model_version()
+    return None if mv is None else int(mv.version)
 
 
 def version_by_until(until: str) -> int:

@@ -1,0 +1,35 @@
+# kube-prometheus-stack 값 (install-grafana.sh가 쓴다). 차트 기본값과 다른 것만 적는다.
+# 5단계는 Grafana만 쓴다. Prometheus·Alertmanager는 7단계(드리프트 알림)에서 쓰려고 지금 함께 설치한다 (계획서 5장)
+
+grafana:
+  # 관리자 계정: install-grafana.sh가 /etc/mlops/grafana.env로 만든 Secret. 차트가 만들게 두면 upgrade마다 비밀번호가 바뀔 수 있다
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  # 데이터 소스·대시보드는 git과 Secret에서 매번 다시 만든다 → Grafana 자체 저장소는 남길 필요 없음
+  persistence:
+    enabled: false
+  sidecar:
+    # 라벨 grafana_dashboard=1인 ConfigMap을 대시보드로 (stage5/grafana/*.json, install-grafana.sh)
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+    # 라벨 grafana_datasource=1인 Secret을 데이터 소스로 (windfc DB 읽기 role 비밀번호가 들어 있어 ConfigMap이 아닌 Secret)
+    datasources:
+      enabled: true
+      label: grafana_datasource
+      labelValue: "1"
+      resource: both
+
+# k3s는 컨트롤 플레인(controller-manager, scheduler, proxy, etcd)이 k3s 프로세스 하나에 들어 있어
+# 차트가 기대하는 엔드포인트로 수집되지 않는다 → 항상 TargetDown 알림. 수집을 끈다 (7단계에서 필요하면 다시 본다)
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+kubeEtcd:
+  enabled: false
