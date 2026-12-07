@@ -119,7 +119,7 @@ if [[ ${1:-} == --reset ]]; then
 fi
 failed_runs() { psql_q "SELECT count(*) FROM dag_run WHERE dag_id IN ($DAGS) AND state = 'failed' AND id > $since"; }
 progress() {
-  echo "  적재 $(state_of state/ingest.json last_date), 리포트 $(wdb "SELECT max(day) || ' 신호 ' || round(signal::numeric, 2) FROM daily_report WHERE day = (SELECT max(day) FROM daily_report)"), 실행 중 $(active)개"
+  echo "  적재 $(state_of state/ingest.json last_date), 리포트 $(wdb "SELECT day || ' 신호 ' || coalesce(round(signal::numeric, 2)::text, '-') FROM daily_report ORDER BY day DESC LIMIT 1"), 실행 중 $(active)개"
 }
 # 조건이 참이 될 때까지 1분마다 (판단 대기는 처리하지 않음). 사용: wait_until <설명> <한도(분)> <명령...>
 wait_until() {
