@@ -29,6 +29,18 @@ fi
 [[ -n ${PG_CONTAINER:-} ]] || die "Postgres 컨테이너를 찾지 못했습니다. PG_CONTAINER=<이름> 으로 지정하세요"
 PG_SU="$(podman exec "$PG_CONTAINER" printenv POSTGRES_USER || echo postgres)"
 psql_q() { podman exec "$PG_CONTAINER" psql -U "$PG_SU" -d "$DB" -tAc "$1"; }
+# DAG가 실제로 쓰는 이미지: dag-processor가 메타DB에 넣은 직렬화 DAG(serialized_dag.data)의 KubernetesPodOperator image.
+# git-sync(30초)·dag-processor(30초)가 머지를 반영하기 전이면 이전 이미지가 나온다 (windfc 0.8.0 검증부터)
+dag_images() { psql_q "SELECT data::text FROM serialized_dag WHERE dag_id = '$1' ORDER BY last_updated DESC LIMIT 1" \
+                 | grep -o '"image": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | sort -u | paste -sd' '; }
+check_dag_images() {   # 사용: check_dag_images <기대 이미지> <dag_id...>
+  local want=$1 d img
+  shift
+  for d in "$@"; do
+    img=$(dag_images "$d")
+    [[ $img == "$want" ]] || die "$d DAG의 이미지 ${img:-없음} ≠ $want (main 머지 후 git-sync·dag-processor 반영(약 1분)을 기다린 뒤 다시 실행)"
+  done
+}
 
 [[ -r $S3_ENV ]] || die "$S3_ENV 이 없습니다 (1단계)"
 set -a; . "$S3_ENV"; set +a

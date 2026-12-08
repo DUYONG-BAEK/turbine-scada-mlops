@@ -53,7 +53,8 @@ src=$(psql_q "SELECT source_code FROM dag_code WHERE dag_id = 'windfc_pipeline' 
   || die "windfc_decision DAG가 없습니다 (main 머지·git-sync 확인)"
 api_image=$(kubectl -n windfc get deploy windfc-api -o jsonpath='{.spec.template.spec.containers[0].image}')
 [[ $api_image == "$WINDFC_IMAGE" ]] || die "windfc-api 이미지 $api_image ≠ $WINDFC_IMAGE (stage5/install-api.sh 다시 실행)"
-pass "준비: 0.7.0 DAG(windfc_pipeline, windfc_decision), triggerer, windfc-monitor, 알림 규칙, API $api_image"
+check_dag_images "$WINDFC_IMAGE" windfc_feed windfc_pipeline windfc_decision
+pass "준비: 0.7.0 DAG(windfc_pipeline, windfc_decision), DAG 이미지 $WINDFC_IMAGE, triggerer, windfc-monitor, 알림 규칙, API $api_image"
 
 PF_PIDS=()
 WORK=$(mktemp -d /var/tmp/stage7-verify.XXXXXX)
@@ -116,6 +117,8 @@ if [[ ${1:-} == --reset ]]; then
   log "이전 결과 삭제: s3://$DATA_BUCKET/{landing,raw,validation,state,train}/, 등록 모델, DB"
   s3tool delete-prefix "$DATA_BUCKET" landing/ raw/ validation/ state/ train/
   windfc_run --entrypoint python "$WINDFC_IMAGE" - reset < "$S5/check_serving.py"
+  # 판단 실행 run_id는 decision-<날짜>라 이전 재생의 실행이 남아 있으면 같은 날 알림이 409(이미 있음)로 끝난다 (2026-12-08 0.8.0 검증에서 겪음)
+  AIRFLOW_PASSWORD=$AIRFLOW_ADMIN_PASSWORD python3 "$S7/hitl.py" "http://127.0.0.1:$AF_PORT" windfc_decision --delete-runs
 fi
 failed_runs() { psql_q "SELECT count(*) FROM dag_run WHERE dag_id IN ($DAGS) AND state = 'failed' AND id > $since"; }
 progress() {
@@ -160,10 +163,10 @@ answer() {   # 판단 대기 day에 답한다: 알림으로 뜬 실행을 기다
   choice=$([[ -z $(wdb "SELECT 1 FROM decision WHERE status = 'retrain'") ]] && echo 재학습 || echo "안 함")
   log "판단 대기 $day (신호 $(wdb "SELECT round(signal::numeric, 2) FROM decision WHERE day = '$day'")%p): 알림 → $run 대기"
   for i in $(seq $((ALERT_WAIT_MIN * 6))); do
-    [[ -n $(psql_q "SELECT 1 FROM dag_run WHERE dag_id = 'windfc_decision' AND run_id = '$run'") ]] && break
+    [[ -n $(psql_q "SELECT 1 FROM dag_run WHERE dag_id = 'windfc_decision' AND run_id = '$run' AND id > $since") ]] && break
     sleep 10
   done
-  [[ -n $(psql_q "SELECT 1 FROM dag_run WHERE dag_id = 'windfc_decision' AND run_id = '$run'") ]] \
+  [[ -n $(psql_q "SELECT 1 FROM dag_run WHERE dag_id = 'windfc_decision' AND run_id = '$run' AND id > $since") ]] \
     || die "${ALERT_WAIT_MIN}분 안에 $run 이 없음 (확인: Prometheus 알림 WindfcDecisionPending, kubectl -n windfc logs deploy/windfc-api)"
   pass "알림 → windfc_decision 실행 $run (판단 대기 기록부터 $(wdb "SELECT round(extract(epoch FROM now() - created_at)) FROM decision WHERE day = '$day'")초)"
   for i in $(seq 60); do
