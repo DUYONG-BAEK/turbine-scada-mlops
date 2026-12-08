@@ -74,7 +74,8 @@ errs=$(psql_q "SELECT filename || ': ' || left(stacktrace, 300) FROM import_erro
 src=$(psql_q "SELECT source_code FROM dag_code WHERE dag_id = 'windfc_pipeline' ORDER BY last_updated DESC LIMIT 1")
 [[ $src == *'windfc_pod("tick"'* && $src == *'FIRST_TRAIN = "2018-09-01"'* ]] \
   || die "windfc_pipeline이 5단계 DAG(tick 태스크, FIRST_TRAIN 2018-09-01)가 아닙니다 (main에 머지돼 git-sync·dag-processor에 반영됐는지 확인)"
-pass "5단계 DAG (windfc_pipeline: tick → (월말) 학습 → forecast, 첫 학습 2018-09-01), 이미지 $WINDFC_IMAGE"
+check_dag_images "$WINDFC_IMAGE" windfc_feed windfc_pipeline
+pass "5단계 DAG (windfc_pipeline: tick → (월말) 학습 → forecast, 첫 학습 2018-09-01), DAG 이미지 $WINDFC_IMAGE (windfc_feed, windfc_pipeline)"
 if [[ ${1:-} == --reset ]]; then
   [[ $(active) == 0 ]] || die "실행 중인 windfc DAG가 있어 지우지 않습니다"
   log "이전 결과 삭제: s3://$DATA_BUCKET/{landing,raw,validation,state,train}/, 등록 모델, DB 예측·실측·대결"

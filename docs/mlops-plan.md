@@ -14,6 +14,7 @@
 > 수정: 2026-12-08 0.7.0 호스트 `stage7/verify.sh natural --reset`·`inject --reset` 통과 → 7단계 완료 (5·6장)
 > 수정: 2026-12-08 7단계 종료 정리: 6장 7단계 계획 대비 구현 결과, 지난 계획 문구(7단계 진단 컬럼, 7장 재학습 신호)에 변경 표시, 프로젝트 구조에 stage5·stage7·windfc_decision 추가 (5·6·7장)
 > 수정: 2026-12-08 8단계 추가 (① 승격 규칙 보강 → ② 입력 보정). ① 설계 결정: 7일 유지, 개선폭 ≥ 0.5%p 그리고 일별 차이 순열 검정 p < 0.05 (검정 방법 비교 시뮬레이션 `stage8/sim_promotion.py`). windfc 0.8.0 작성, 로컬 확인 (5·6장)
+> 수정: 2026-12-08 0.8.0 호스트: `stage5/verify.sh --reset`·`stage7/verify.sh natural --reset` 통과, `inject`는 검증 스크립트 버그(이전 재생의 판단 실행 기록과 run_id 충돌)로 실패 → `--reset`이 판단 실행 기록을 지우게 수정. 검증 시작 때 DAG가 쓰는 이미지 확인 추가 (`check_dag_images`). `analyze.sh` 순서 정정(자연 재생 직후) (5·6장)
 > 목적: GS풍력발전 ML 엔지니어(MLOps) 포지션 대비 학습 + AWS 없이 오픈소스로 MLOps 스택을 직접 조립해 보기
 > 환경: Rocky Linux 9 / 16코어 / 64GB RAM
 
@@ -835,7 +836,14 @@
 - **로컬 확인 (통과)**: `stage3/tests/test_trial.py` (새, numpy만): p = 손으로 센 값(7일 모두 이김 1/128, 하루 작게 짐 2/128), 두 조건 중 하나만 맞으면 탈락, 0.7.0 규칙이 승격시키던 "4일 조금 이기고 3일 크게 짐"은 탈락, 실력이 같을 때 승격 비율 0.038 ≤ α. 로컬 Postgres(16)에 `schema.sql` 적용(두 번 적용해도 됨) 뒤 `score_day`를 7일 돌린 임시 확인(MLflow는 가짜): 4승 3패 → rejected·champion 그대로, 매일 1%p 나음(실측 빠진 날 건너뜀) → 판단 틱에 promoted·`set_champion`·태그, 매일 0.3%p 나음 → p 0.0078이지만 개선폭 미달로 rejected. `check_serving.py`의 다시 계산 경로(DataFrame)가 기록과 같은 값. 기존 `test_serving`·`test_tick`·`test_pipeline`·`test_feed_inject` 통과
 - 로컬에서 돌리지 않은 것: `test_report`·`test_api` (MLflow 서버·드리프트 서비스 필요). 호스트 검증에서 같은 경로를 탄다
 - **호스트 (2026-12-08, 머지 전 단계 통과)**: `stage3/build.sh`(0.8.0, 패키지 변화 없음) → `IMAGE=localhost:5000/windfc:0.8.0 REF=/data/mlops/ref/windfc-0.2.0 stage3/verify.sh` 1)~5) 통과(회귀 없음) → `install-db.sh`(`trial.nmae_gain`·`p_value` 추가) → `install-grafana.sh`(대시보드 갱신, kps revision 3). 처음에는 호스트 클론이 main인 채로 빌드해 0.7.0이 다시 만들어졌고, `verify.sh`를 IMAGE 없이 실행해 0.2.0 이미지로 돌다 멈췄다 (영향 없음, 아래 순서에 명시)
-- **호스트 순서** (수동 배포 절차, 호스트 클론을 작업 브랜치로 바꾼 뒤): `stage3/build.sh` → `IMAGE=localhost:5000/windfc:0.8.0 REF=/data/mlops/ref/windfc-0.2.0 stage3/verify.sh`(회귀. IMAGE를 안 주면 기본값 0.2.0 이미지로 돈다) → `stage5/install-db.sh`(컬럼 추가) → `stage5/install-grafana.sh` → PR 머지 → `stage5/install-api.sh` → `stage5/verify.sh --reset` → `stage7/verify.sh natural --reset`·`inject --reset` → `stage7/analyze.sh`
+- **호스트 순서** (수동 배포 절차, 호스트 클론을 작업 브랜치로 바꾼 뒤): `stage3/build.sh` → `IMAGE=localhost:5000/windfc:0.8.0 REF=/data/mlops/ref/windfc-0.2.0 stage3/verify.sh`(회귀. IMAGE를 안 주면 기본값 0.2.0 이미지로 돈다) → `stage5/install-db.sh`(컬럼 추가) → `stage5/install-grafana.sh` → PR 머지 → `stage5/install-api.sh` → `stage5/verify.sh --reset` → `stage7/verify.sh natural --reset` → `stage7/analyze.sh`(자연 재생 DB가 필요하다: 자연 재생 예측 = DB부터 확인) → `stage7/verify.sh inject --reset`
+- **호스트 (2026-12-08, 머지 후)**
+  - `stage5/verify.sh --reset` 통과 (운영 구간 12분). 대결: v2 rejected(4승/7일, 개선 −0.28%p, p 0.570), v3 rejected(3/7, +1.33%p, p 0.203), v4 promoted(5/7, +1.20%p, p 0.047), v5 진행 중. champion 이력 v1(9/1~) → v4(12/9~). 0.7.0 규칙이었다면 v2도 승격(4승)이라 이력이 v1 → v2(10/11~) → v4였다
+  - 9~12월 champion NMAE 17.38% (0.7.0 규칙 이력 17.18%, 같은 899구간). v2는 대결 7일에는 0.28%p 나빴지만 10/11~12/8 전체로는 v1보다 나았던 셈이다. 7일 추정의 방향이 틀린 사례이고, 새 규칙의 대가(작은 개선을 놓침)가 이번 재생에서는 +0.20%p로 나타났다. 재생 한 번이라 일반화하지 않는다
+  - `stage7/verify.sh natural --reset` 통과: 리포트 122일, 판단 대기 0건, max \|신호\| 10.24%p(11/12, 0.7.0 이력 10.15%p). 새 champion 이력에서도 기준 12%p 아래
+  - `stage7/verify.sh inject --reset` 실패: 11/05 판단 대기(신호 −12.50%p) → 알림 → 판단 실행 `decision-2018-11-05`를 찾았지만 10분 동안 답을 기다리는 상태가 아님. 원인은 검증 스크립트: 판단 실행 run_id가 `decision-<날짜>`인데 `--reset`이 Airflow 실행 기록을 지우지 않아, 오전 0.7.0 주입 재생에서 만든 같은 이름의 실행(완료)이 남아 있었다. API의 실행 요청은 409(이미 있음)로 끝났고, 검증은 그 옛 실행을 새 실행으로 알았다. 0.8.0 코드와는 무관하다 (주입 재생을 두 번째 돌릴 때 드러남)
+  - 수정 (검증 스크립트만, 이미지 그대로): `stage7/verify.sh inject --reset`이 `stage7/hitl.py --delete-runs`로 `windfc_decision` 실행 기록을 지운다 (Airflow API, 실행 중이면 지우지 않음). 판단 실행을 찾을 때 이번 검증 시작 뒤 생긴 실행(`id > since`)만 본다. 로컬 Airflow 3.2.2(공식 제약, FAB auth manager) API 서버로 확인: 빈 상태 0개, queued 실행은 거부, 끝난 실행 2개 삭제 뒤 같은 run_id 다시 생성(200), 두 번째는 409
+  - 추가: 검증 시작 때 **DAG가 쓰는 이미지**를 확인한다 (`stage4/common.sh` `check_dag_images`). 이전에는 DAG 소스 내용만 봐서, 머지가 git-sync에 반영되기 전이면 옛 이미지로 재생을 다 돈 뒤에야 알 수 있었다. 메타DB `serialized_dag.data`의 KubernetesPodOperator `image`를 읽는다 (로컬 Airflow 3.2.2로 직렬화 형식 확인: `"image": "localhost:5000/windfc:0.8.0"`, 압축 설정은 기본값 꺼짐). `stage5/verify.sh`는 windfc_feed·windfc_pipeline, `stage7/verify.sh`는 windfc_decision까지
 
 ---
 
@@ -851,7 +859,7 @@
 | 5 | FastAPI 서빙(`champion` alias), 배치 예측(매일 D일 3시간 구간 8개) → Postgres → Grafana, 7일 대결 승격 규칙 (5장 "5단계 설계 결정") | `curl`로 예측 확인, 대시보드 표시. 2018년 재생 후 `stage5/verify.sh` 통과: 승격 판단에 시점 누수 없음, 기록으로 재계산 가능, 9/1~12/31 매일 예측 | ✅ 완료 (2026-12-07. windfc 0.6.0, `stage5/verify.sh --reset` 전 항목 통과: 재생 운영 구간 12분, `check_serving.py`·`check_api.py`(curl = DB, 롤백 8초)·`check_grafana.py`(Grafana 13.3.2, 표시 값 = DB). 5장 "5단계 호스트 검증") |
 | 6 | 배포·롤백. (2026-12-07) CI/CD 자동화는 구현하지 않고 수동 배포 절차로 (필요성·사례·절차는 5장 "CI/CD 결정"). 승인 기준은 5단계로 앞당김 | alias를 되돌리면 이전 모델로 롤백 (5단계 `check_api.py` ④에서 확인) | ✅ 완료 (2026-12-07. 롤백: alias v4 → v1이 재배포 없이 API에 8초 안에 반영, 응답 = 그날 DB 예측. 배포는 수동 절차로, 0.6.0 배포에 적용) |
 | 7 | Prometheus·Grafana, Evidently 드리프트 감지, **일별 오차 원인 분해 리포트** → 재학습 트리거 | 인위적으로 넣은 드리프트에 알림·재학습 동작. 인위적 정지는 리포트에서 "터빈"으로 분류되고 재학습은 안 일어남 | ✅ 완료 (2026-12-08. windfc 0.7.0, `stage7/verify.sh natural --reset`·`inject --reset` 통과: 자연 재생 판단 대기 0건(최대 10.15%p), 주입 재생 정지 3일 = "터빈"·판단 대기 없음, GFS ×0.8 → 11/05 알림(49초) → HITL 재학습 → challenger·7일 대결. 5장 "windfc 0.7.0") |
-| 8 | ① 승격 규칙 보강: 승패 대신 7일 개선폭 ≥ 0.5%p 그리고 일별 순열 검정 p < 0.05 (5장 "8단계 설계 결정") ② 입력 보정: 최근 터빈 실측 풍속 대비 GFS 편향으로 예보를 보정 (① 뒤 설계) | ① 재생 후 `stage5/verify.sh`(새 규칙 재적용 = 결과)·`stage7/verify.sh` 통과, 재학습 시험에서 더 나쁜 challenger 승격이 0.7.0 규칙(16번 중 5번)보다 줄어듦 ② 설계 때 정함 | 🔄 ① windfc 0.8.0 작성·로컬 확인, 호스트 검증 전 |
+| 8 | ① 승격 규칙 보강: 승패 대신 7일 개선폭 ≥ 0.5%p 그리고 일별 순열 검정 p < 0.05 (5장 "8단계 설계 결정") ② 입력 보정: 최근 터빈 실측 풍속 대비 GFS 편향으로 예보를 보정 (① 뒤 설계) | ① 재생 후 `stage5/verify.sh`(새 규칙 재적용 = 결과)·`stage7/verify.sh` 통과, 재학습 시험에서 더 나쁜 challenger 승격이 0.7.0 규칙(16번 중 5번)보다 줄어듦 ② 설계 때 정함 | 🔄 ① windfc 0.8.0 호스트 `stage5/verify.sh`·`stage7/verify.sh natural` 통과. `analyze.sh`·`inject` 남음 (검증 스크립트 수정 뒤) |
 
 - 4단계부터는 2018년 데이터를 **하루치씩 흘려보내** 매일 새 데이터가 들어오는 상황을 흉내 낸다 (JD의 "데이터 수집·적재" 경험). 하루 단위 = GFS 1회차(D-1 12 UTC, D일 예보) + D-1일 SCADA 실측. 공급 방식(공급기 + manifest + 도착 트리거)은 5장 "4단계 설계 결정".
 - 4단계 검증 규칙은 EDA에서 확인한 사실로 시작한다: 10분 격자, 출력 범위(최소 -2.5kW ~ 최대 3,618.7kW 관측), GFS 회차당 9스텝(lead 12~36h), GFS 결측 행 존재(2018-05-07 21 UTC).
