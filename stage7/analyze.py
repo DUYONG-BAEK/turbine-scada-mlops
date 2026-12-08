@@ -34,7 +34,8 @@ import numpy as np
 import pandas as pd
 from mlflow import MlflowClient
 
-from windfc import baseline, db, merge, model, registry, serving, table, trial
+from windfc import baseline, db, merge, model, registry, serving, table
+from windfc import trial as promotion  # 0.8.0 승격 규칙. 아래 trial() 함수와 이름이 겹치지 않게
 from windfc.common import CAP_KW
 from windfc.feed import SOURCES
 from windfc.store import Store
@@ -266,7 +267,7 @@ def trial(p: pd.DataFrame, chal: np.ndarray, start: pd.Timestamp) -> str:
     res = "승격" if counted == 7 and wins >= 4 else ("탈락" if counted == 7 else f"{counted}일만 셈")
     new = "-"
     if counted == 7:
-        gain, p, prom = trial.decide(diffs)
+        gain, p, prom = promotion.decide(diffs)
         new = f"{gain:+5.2f}%p p={p:.3f} {'승격' if prom else '탈락'}"
     return (f"{wins}/{counted}승 {res:6s}  새 규칙 {new}  14일 NMAE champion {pct((v.P - v.target).abs().mean()):5.2f} "
             f"challenger {pct((v.Q - v.target).abs().mean()):5.2f}")
