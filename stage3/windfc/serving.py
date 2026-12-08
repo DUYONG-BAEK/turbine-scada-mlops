@@ -8,8 +8,10 @@
 
 7일 대결
 - 새 challenger는 등록 다음 날(= 학습 기준일)부터 champion과 함께 매일 예측한다
-- 하루가 끝나면 그날 NMAE(8구간, 비정상 포함)가 작은 쪽이 승리. 같으면 champion
-- 8구간 모두 실측이 있는 날만 센다. 센 날이 7일이 되면 challenger가 4일 이상 이겼을 때 승격, 아니면 탈락
+- 하루가 끝나면 그날 NMAE(8구간, 비정상 포함)를 양쪽 기록한다. 작은 쪽이 그날 승자(같으면 champion, 기록용)
+- 8구간 모두 실측이 있는 날만 센다. 센 날이 7일이 되면 판단한다
+- (0.8.0) 승격 = 7일 개선폭(champion − challenger NMAE 평균) ≥ 0.5%p 그리고 일별 차이 순열 검정 p < 0.05 (windfc.trial).
+  0.7.0까지는 7일 중 4승 이상이었다 (계획서 5장 "8단계 설계 결정")
 - 진 challenger는 그 달 비교 예측을 멈춘다. 다음 달 모델이 그때의 champion과 다시 붙는다
 """
 import io
@@ -21,13 +23,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import baseline, db, ingest, merge, model, registry, table
+from . import baseline, db, ingest, merge, model, registry, table, trial
 from .common import CAP_KW
 from .ingest import SCADA_STEPS, STATE
 from .store import Store
 
 TRIAL_DAYS = 7  # 센 날 수
-TRIAL_WINS = 4  # 승격에 필요한 challenger 승리 일수 (과반)
 BLOCKS = 8
 
 
@@ -127,17 +128,20 @@ def score_day(conn, day: pd.Timestamp) -> None:
     print(msg)
     if n < TRIAL_DAYS:
         return
-    result = "promoted" if wins >= TRIAL_WINS else "rejected"
-    days = [r[0] for r in conn.execute("SELECT day FROM trial_day WHERE challenger_version = %s AND counted ORDER BY day",
-                                       (ch_v,)).fetchall()]
-    conn.execute("UPDATE trial SET result = %s, decided_tick = %s WHERE challenger_version = %s",
-                 (result, day.date(), ch_v))
+    rows = conn.execute("SELECT day, champion_nmae, challenger_nmae FROM trial_day WHERE challenger_version = %s AND counted "
+                        "ORDER BY day", (ch_v,)).fetchall()
+    days = [r[0] for r in rows]
+    gain, p, promoted = trial.decide([cp - ch for _, cp, ch in rows])  # 일별 차이 (양수 = challenger가 나음)
+    result = "promoted" if promoted else "rejected"
+    conn.execute("UPDATE trial SET result = %s, decided_tick = %s, nmae_gain = %s, p_value = %s WHERE challenger_version = %s",
+                 (result, day.date(), gain, p, ch_v))
     # MLflow도 같은 트랜잭션 안에서: 여기서 실패하면 DB가 되돌려지고, 다시 실행하면 같은 판단을 다시 한다
-    tag_trial(ch_v, result=result, wins=wins, days=",".join(f"{d}" for d in days), decided_tick=f"{day:%Y-%m-%d}",
-              champion_version=cp_v)
+    tag_trial(ch_v, result=result, wins=wins, nmae_gain=f"{gain:.4f}", p_value=f"{p:.4f}",
+              days=",".join(f"{d}" for d in days), decided_tick=f"{day:%Y-%m-%d}", champion_version=cp_v)
+    rule = f"개선 {gain:+.2f}%p (≥ {trial.MIN_GAIN}), p {p:.4f} (< {trial.ALPHA}), {wins}승/{TRIAL_DAYS}일"
     if result == "promoted":
-        registry.set_champion(ch_v, f"7일 대결 {wins}승/{TRIAL_DAYS}일, 판단 틱 {day:%Y-%m-%d}")
-    print(f"대결 결과 v{ch_v}: {result} ({wins}승/{TRIAL_DAYS}일, 센 날 {days[0]} ~ {days[-1]})")
+        registry.set_champion(ch_v, f"7일 대결 {rule}, 판단 틱 {day:%Y-%m-%d}")
+    print(f"대결 결과 v{ch_v}: {result} ({rule}, 센 날 {days[0]} ~ {days[-1]})")
 
 
 def daily(days: list[str]) -> bool:

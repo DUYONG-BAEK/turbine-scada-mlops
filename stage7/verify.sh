@@ -12,7 +12,7 @@ set -euo pipefail
 MODE=${1:-}
 [[ $MODE == natural || $MODE == inject ]] || { echo "사용: $0 natural|inject [--reset]" >&2; exit 2; }
 shift
-WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.7.0}
+WINDFC_IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.8.0}
 S7="$(cd "$(dirname "$0")" && pwd)"
 S5="$(cd "$S7/../stage5" && pwd)"
 . "$S7/../stage4/common.sh"            # NS=airflow, psql_q(Airflow 메타DB), s3tool, DATA_BUCKET, AIRFLOW_ENV

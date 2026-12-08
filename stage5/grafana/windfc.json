@@ -220,7 +220,7 @@
       "id": 5,
       "type": "table",
       "title": "7일 대결",
-      "description": "challenger마다 한 행. 7일(8구간 모두 실측이 있는 날) 중 4승 이상이면 승격. 기간 선택과 무관하게 전체",
+      "description": "challenger마다 한 행. 7일(8구간 모두 실측이 있는 날)이 차면 판단. 0.8.0: 개선폭(champion − challenger NMAE 평균) ≥ 0.5%p 그리고 순열 검정 p < 0.05면 승격 (승 수는 기록용). 기간 선택과 무관하게 전체",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "windfc-pg"
@@ -241,7 +241,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT 'v' || challenger_version AS \"challenger\", 'v' || champion_version AS \"champion\",\n       start_day AS \"첫날\", wins AS \"승\", counted_days AS \"센 날\", decided_tick AS \"판단 틱\",\n       coalesce(result, '진행 중') AS \"결과\"\nFROM trial\nORDER BY challenger_version"
+          "rawSql": "SELECT 'v' || challenger_version AS \"challenger\", 'v' || champion_version AS \"champion\",\n       start_day AS \"첫날\", wins AS \"승\", counted_days AS \"센 날\",\n       round(nmae_gain::numeric, 2) AS \"개선폭 %p\", round(p_value::numeric, 4) AS \"p\", decided_tick AS \"판단 틱\",\n       coalesce(result, '진행 중') AS \"결과\"\nFROM trial\nORDER BY challenger_version"
         }
       ]
     },

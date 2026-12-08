@@ -5,7 +5,7 @@
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
-IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.7.0}
+IMAGE=${WINDFC_IMAGE:-localhost:5000/windfc:0.8.0}
 API_NS=windfc
 S3_ENV=/etc/mlops/s3.env
 AIRFLOW_ENV=/etc/mlops/airflow.env   # 4단계: Airflow 관리자 비밀번호

@@ -29,11 +29,12 @@ CREATE TABLE IF NOT EXISTS trial (
   challenger_version integer PRIMARY KEY,
   champion_version   integer NOT NULL,           -- 대결 상대 (그때의 champion)
   start_day          date NOT NULL,              -- 대결 첫날 = 등록 다음 날
-  wins               smallint NOT NULL DEFAULT 0,  -- challenger 승리 일수
+  wins               smallint NOT NULL DEFAULT 0,  -- challenger 승리 일수 (0.8.0부터 판단에 쓰지 않는 기록)
   counted_days       smallint NOT NULL DEFAULT 0,  -- 센 날 수 (7이 되면 판단)
   decided_tick       date,                       -- 판단한 틱
   result             text CHECK (result IN ('promoted', 'rejected', 'superseded'))
-  -- promoted: 7일 중 4일 이상 승리 → 다음 날부터 champion / rejected: 탈락 / superseded: 7일이 차기 전에 다음 달 모델
+  -- promoted: 다음 날부터 champion (0.8.0: 개선폭 ≥ 0.5%p 그리고 p < 0.05, 0.7.0까지: 7일 중 4일 이상 승리)
+  -- rejected: 탈락 / superseded: 7일이 차기 전에 다음 달 모델
 );
 
 -- 대결의 날짜별 결과. 8구간 모두 실측이 있는 날만 센다 (counted)
@@ -81,3 +82,7 @@ CREATE TABLE IF NOT EXISTS decision (
   decided_at      timestamptz,
   retrain_version integer                        -- retrain: 학습 기준일 = day + 1로 등록한 버전 (7일 대결)
 );
+
+-- 8단계 (windfc 0.8.0, 계획서 5장 "8단계 설계 결정"): 승격 판단 근거. 판단한 대결만 값이 있다 (superseded·0.7.0 이전 판단은 NULL)
+ALTER TABLE trial ADD COLUMN IF NOT EXISTS nmae_gain double precision;  -- 7일 개선폭 %p = mean(champion NMAE − challenger NMAE)
+ALTER TABLE trial ADD COLUMN IF NOT EXISTS p_value double precision;    -- 일별 차이 부호 뒤집기 순열 검정 (단측)
