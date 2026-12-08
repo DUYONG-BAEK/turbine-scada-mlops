@@ -8,7 +8,7 @@ check 항목 (계획서 5장 "5단계 설계 결정" 검증. 판단에 미래 �
  2) 운영 전 학습 없음: 등록 버전의 학습 기준일이 모두 운영 시작일 이후 (첫 버전 = 1~8월)
     시점 누수: 모든 예측이 대상일 전날 틱에 그날 12 UTC GFS로 만들어졌고, 예측한 모델의 학습 기준일(until) ≤ 대상일
     대결의 센 날 ≤ 판단 틱
- 3) 재현: 날짜별 오차·승자·센 날을 DB의 예측·실측으로 다시 계산 = 기록, 승격 규칙(7일 중 4승)을 다시 적용 = 결과,
+ 3) 재현: 날짜별 오차·승자·센 날을 DB의 예측·실측으로 다시 계산 = 기록, 승격 규칙(0.8.0: 개선폭·순열 검정)을 다시 적용 = 결과·개선폭·p값,
     결과로 다시 만든 champion 이력 = 매일 champion 예측의 모델 버전, challenger 예측은 대결 기간에만, MLflow alias·태그 = DB
  4) 예측 재계산: 버전마다 MLflow에서 모델·곡선을 받아 GFS 원본으로 다시 예측 = DB (LightGBM, 기준선)
  5) 정답: 9월 champion(1~8월 학습, until 2018-09-01) 예측 = 정답 expanding 9월 (LightGBM, GFS+풍향 곡선)
@@ -22,7 +22,7 @@ from collections import defaultdict
 import numpy as np
 import pandas as pd
 
-from windfc import baseline, db, model, registry, serving, table
+from windfc import baseline, db, model, registry, serving, table, trial
 from windfc.common import CAP_KW
 from windfc.store import Store
 
@@ -143,8 +143,13 @@ for r in tr.itertuples():
     if (n, wins) != (r.counted_days, r.wins):
         rule_bad.append(f"v{v} 집계 {n}일 {wins}승 ≠ 기록 {r.counted_days}일 {r.wins}승")
     if n >= serving.TRIAL_DAYS:
-        exp = "promoted" if wins >= serving.TRIAL_WINS else "rejected"
+        k = cnt.iloc[:serving.TRIAL_DAYS]
+        gain, p, promoted = trial.decide(k.champion_nmae - k.challenger_nmae)
+        exp = "promoted" if promoted else "rejected"
         exp_tick = cnt.day.iloc[serving.TRIAL_DAYS - 1]
+        g0, p0 = none(r.nmae_gain), none(r.p_value)
+        if g0 is None or p0 is None or not (abs(gain - g0) < 1e-9 and abs(p - p0) < 1e-12):
+            rule_bad.append(f"v{v} 개선폭·p {r.nmae_gain}·{r.p_value} ≠ 다시 계산 {gain}·{p}")
     else:
         nxt = tr[tr.challenger_version > v].start_day
         exp = "superseded" if len(nxt) else None
@@ -157,8 +162,10 @@ for r in tr.itertuples():
     tags = versions[v].tags
     if exp is not None and tags.get("trial_result") != exp:
         rule_bad.append(f"v{v} MLflow 태그 trial_result={tags.get('trial_result')} ≠ {exp}")
-summary = ", ".join(f"v{r.challenger_version}:{none(r.result) or '진행 중'}({r.wins}/{r.counted_days})" for r in tr.itertuples())
-check(not rule_bad, f"대결 {len(tr)}개 결과 = 규칙(7일 중 {serving.TRIAL_WINS}승) 재적용: {summary}", "; ".join(rule_bad))
+summary = ", ".join(f"v{r.challenger_version}:{none(r.result) or '진행 중'}({r.wins}/{r.counted_days}"
+                    + ("" if none(r.nmae_gain) is None else f", {r.nmae_gain:+.2f}%p p={r.p_value:.3f}") + ")" for r in tr.itertuples())
+check(not rule_bad, f"대결 {len(tr)}개 결과 = 규칙(개선폭 ≥ {trial.MIN_GAIN}%p, p < {trial.ALPHA}) 재적용: {summary}",
+      "; ".join(rule_bad))
 reg_after_live = sorted(v for v, u in until.items() if u > GO_LIVE)
 check(sorted(tr.challenger_version) == reg_after_live, f"운영 중 등록된 버전마다 대결 시작 ({len(reg_after_live)}개)",
       f"대결 {sorted(tr.challenger_version)} ≠ 운영 중 등록 {reg_after_live}")

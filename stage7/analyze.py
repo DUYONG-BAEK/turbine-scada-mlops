@@ -19,6 +19,7 @@
   풍속 몫 이동 평균: 최근 7·14·21·28일 구간의 mean(P − C(w)). 실측 A를 쓰지 않아 터빈 정지에 흔들리지 않는다
   재학습 시험: 11/08·15·22·29에 그 시나리오 데이터로 재학습한 challenger vs 그날 champion
     plain = 월 학습과 같은 방법, recent = 최근 28일 행에 가중치 4. 7일 대결 규칙(8구간 다 있는 날, 4승 이상 승격)과 14일 NMAE
+    (0.8.0, 8단계) 새 승격 규칙(windfc.trial: 개선폭 ≥ 0.5%p 그리고 순열 검정 p < 0.05)의 판단도 함께 출력
 출력: OUT_DIR/daily.csv, 요약은 표준 출력
 """
 import json
@@ -33,7 +34,7 @@ import numpy as np
 import pandas as pd
 from mlflow import MlflowClient
 
-from windfc import baseline, db, merge, model, registry, serving, table
+from windfc import baseline, db, merge, model, registry, serving, table, trial
 from windfc.common import CAP_KW
 from windfc.feed import SOURCES
 from windfc.store import Store
@@ -252,6 +253,7 @@ def trial(p: pd.DataFrame, chal: np.ndarray, start: pd.Timestamp) -> str:
     x = p.assign(Q=chal, day=p.t.dt.normalize())
     x = x[x.day >= start]
     wins = counted = 0
+    diffs = []  # 일별 champion NMAE − challenger NMAE (%p)
     for day, g in x.groupby("day"):
         if counted == 7:
             break
@@ -259,9 +261,14 @@ def trial(p: pd.DataFrame, chal: np.ndarray, start: pd.Timestamp) -> str:
             continue
         counted += 1
         wins += (g.Q - g.target).abs().mean() < (g.P - g.target).abs().mean()
+        diffs.append(pct((g.P - g.target).abs().mean()) - pct((g.Q - g.target).abs().mean()))
     v = x[(x.day < start + pd.Timedelta(days=14)) & x.valid]
     res = "승격" if counted == 7 and wins >= 4 else ("탈락" if counted == 7 else f"{counted}일만 셈")
-    return (f"{wins}/{counted}승 {res:6s}  14일 NMAE champion {pct((v.P - v.target).abs().mean()):5.2f} "
+    new = "-"
+    if counted == 7:
+        gain, p, prom = trial.decide(diffs)
+        new = f"{gain:+5.2f}%p p={p:.3f} {'승격' if prom else '탈락'}"
+    return (f"{wins}/{counted}승 {res:6s}  새 규칙 {new}  14일 NMAE champion {pct((v.P - v.target).abs().mean()):5.2f} "
             f"challenger {pct((v.Q - v.target).abs().mean()):5.2f}")
 
 
