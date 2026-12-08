@@ -834,7 +834,7 @@
 
 - **로컬 확인 (통과)**: `stage3/tests/test_trial.py` (새, numpy만): p = 손으로 센 값(7일 모두 이김 1/128, 하루 작게 짐 2/128), 두 조건 중 하나만 맞으면 탈락, 0.7.0 규칙이 승격시키던 "4일 조금 이기고 3일 크게 짐"은 탈락, 실력이 같을 때 승격 비율 0.038 ≤ α. 로컬 Postgres(16)에 `schema.sql` 적용(두 번 적용해도 됨) 뒤 `score_day`를 7일 돌린 임시 확인(MLflow는 가짜): 4승 3패 → rejected·champion 그대로, 매일 1%p 나음(실측 빠진 날 건너뜀) → 판단 틱에 promoted·`set_champion`·태그, 매일 0.3%p 나음 → p 0.0078이지만 개선폭 미달로 rejected. `check_serving.py`의 다시 계산 경로(DataFrame)가 기록과 같은 값. 기존 `test_serving`·`test_tick`·`test_pipeline`·`test_feed_inject` 통과
 - 로컬에서 돌리지 않은 것: `test_report`·`test_api` (MLflow 서버·드리프트 서비스 필요). 호스트 검증에서 같은 경로를 탄다
-- **호스트 순서** (수동 배포 절차): `stage3/build.sh` → `stage3/verify.sh`(회귀) → `stage5/install-db.sh`(컬럼 추가) → `stage5/install-grafana.sh` → PR 머지 → `stage5/install-api.sh` → `stage5/verify.sh --reset` → `stage7/verify.sh natural --reset`·`inject --reset` → `stage7/analyze.sh`
+- **호스트 순서** (수동 배포 절차, 호스트 클론을 작업 브랜치로 바꾼 뒤): `stage3/build.sh` → `IMAGE=localhost:5000/windfc:0.8.0 REF=/data/mlops/ref/windfc-0.2.0 stage3/verify.sh`(회귀. IMAGE를 안 주면 기본값 0.2.0 이미지로 돈다) → `stage5/install-db.sh`(컬럼 추가) → `stage5/install-grafana.sh` → PR 머지 → `stage5/install-api.sh` → `stage5/verify.sh --reset` → `stage7/verify.sh natural --reset`·`inject --reset` → `stage7/analyze.sh`
 
 ---
 
