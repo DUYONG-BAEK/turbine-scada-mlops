@@ -20,7 +20,10 @@
   재학습 시험: 11/08·15·22·29에 그 시나리오 데이터로 재학습한 challenger vs 그날 champion
     plain = 월 학습과 같은 방법, recent = 최근 28일 행에 가중치 4. 7일 대결 규칙(8구간 다 있는 날, 4승 이상 승격)과 14일 NMAE
     (0.8.0, 8단계) 새 승격 규칙(windfc.trial: 개선폭 ≥ 0.5%p 그리고 순열 검정 p < 0.05)의 판단도 함께 출력
-출력: OUT_DIR/daily.csv, 요약은 표준 출력
+추가 (8단계 ② 입력 보정, 2026-12-08): GFS 풍속을 최근 (터빈 풍속 / GFS 풍속) 비율로 곱셈 보정한 뒤 champion으로 다시 예측
+  방법 ratio_7·14·28(이동 비율), kalman_0.02·0.1(칼만 필터) × 적용 always(9/1부터)·signal(28일 신호 다음 날부터)
+  시나리오 natural, wind08, windvar(풍속에 따라 다른 편향, 이 절에서만). 기간별 NMAE와 보정값 (자세한 정의는 7절 주석)
+출력: OUT_DIR/daily.csv, OUT_DIR/correction.csv, 요약은 표준 출력
 """
 import json
 import os
@@ -280,3 +283,100 @@ for name in ("natural", "wind08"):
         for recent in (False, True):
             b = train(tt, R, recent)
             print(f"{name:8s} {r} {'recent' if recent else 'plain ':6s} {trial(p, model.predict_kw(b, p).round(2), R)}")
+
+# 7. 입력 보정 시험 (8단계 ②, 2026-12-08). 파이프라인은 바꾸지 않고, GFS 풍속 6개를 곱셈 보정한 뒤 그날 champion으로 다시 예측한다
+#   보정값(D일) = 최근 (터빈 풍속 / GFS 풍속) ÷ 그날 champion 학습 구간의 같은 값 (평소 1 근처). D일 예측은 D-1일 틱에 나가므로 D일 전 실측만 쓴다
+#   ratio_k: 최근 k일 Σw / Σws (정상 구간, k × 4구간 미만이면 보정 안 함)
+#   kalman_q: 날마다 log(Σw / Σws)를 관측으로 하는 1차원 칼만 필터 (상태 = 랜덤워크, R = champion v1 학습 구간 일별 값의 분산, Q = q·R)
+#   적용: always = 9/1부터 / signal = 28일 풍속 몫 |신호| ≥ 12%p가 처음 난 날 다음 날부터 (7단계 판단 대기에서 "보정"을 고른 경우)
+#   windvar: 11/01부터 풍속에 따라 다른 편향 (100m 풍속 4 m/s ×0.7, 8 m/s ×0.8, 16 m/s 이상 ×1.0). 곱셈 보정에 유리하지 않은 주입
+print("\n== 입력 보정 시험: GFS 풍속 보정 후 champion 예측 NMAE % (실측 있는 구간) ==")
+SIGNAL = 12.0
+PERIODS = (("9~10월", START, INJECT), ("11/1~14", INJECT, INJECT + pd.Timedelta(days=14)), ("11~12월", INJECT, END))
+day_version = sched.assign(day=sched.t.dt.normalize()).groupby("day").version.first().astype(int)
+
+
+def day_sums(tt: pd.DataFrame) -> pd.DataFrame:
+    """날짜별 Σ터빈 풍속, ΣGFS 풍속(ws), 구간 수 (정상 구간, 둘 다 있는 행)"""
+    o = tt[model.trainable(tt) & tt.ws.notna() & tt.diag_wind.notna()]
+    g = o.groupby("date")
+    return pd.DataFrame({"w": g.diag_wind.sum(), "ws": g.ws.sum(), "n": g.size()})
+
+
+nat_sums = day_sums(t)  # champion은 natural 데이터로 학습했다 (기준은 항상 natural)
+ref_ratio = {}
+for v in versions:
+    tr_ = nat_sums[nat_sums.index < versions[v][2]]
+    ref_ratio[v] = tr_.w.sum() / tr_.ws.sum()
+nat_z = np.log(nat_sums.w / nat_sums.ws)[nat_sums.n >= 4]
+ref_log = {v: nat_z[nat_z.index < versions[v][2]].mean() for v in versions}
+
+
+def ratio_factor(s: pd.DataFrame, k: int) -> pd.Series:
+    f = {}
+    for D in days:
+        w = s[(s.index >= D - pd.Timedelta(days=k)) & (s.index < D)]
+        f[D] = w.w.sum() / w.ws.sum() / ref_ratio[day_version[D]] if w.n.sum() >= k * 8 / 2 else 1.0
+    return pd.Series(f)
+
+
+def kalman_factor(s: pd.DataFrame, q: float) -> pd.Series:
+    z = np.log(s.w / s.ws)[s.n >= 4]
+    v1 = day_version[START]
+    r = nat_z[nat_z.index < versions[v1][2]].var()
+    x, P, f = ref_log[v1], r, {}
+    for D in pd.date_range(START - pd.Timedelta(days=28), END - pd.Timedelta(days=1)):
+        if D >= START:
+            f[D] = float(np.exp(x - ref_log[day_version[D]]))  # D-1일까지 반영한 상태
+        P += q * r
+        if D in z.index:
+            K = P / (P + r)
+            x, P = x + K * (z[D] - x), P * (1 - K)
+    return pd.Series(f)
+
+
+def corrected(tt: pd.DataFrame, f: pd.Series) -> pd.DataFrame:
+    c = tt.copy()
+    m = (c.date >= START) & (c.date < END)
+    c.loc[m, WIND_COLS] = c.loc[m, WIND_COLS].mul(c.loc[m, "date"].map(f).to_numpy(), axis=0).round(4)
+    return baseline.add_wind(c.drop(columns=["ws", "sector"]))
+
+
+def nmae(p: pd.DataFrame, lo: pd.Timestamp, hi: pd.Timestamp) -> float:
+    v = p[p.valid & (p.t >= lo) & (p.t < hi)]
+    return pct((v.P - v.target).abs().mean())
+
+
+wv = t.copy()
+m = wv.date >= INJECT
+for pos in ("s", "e"):
+    cols = [f"gfs_{pos}_{v}" for v in ("wind_speed_100m", "wind_speed_10m", "wind_gusts_10m")]
+    k_ = (0.6 + 0.025 * wv.loc[m, f"gfs_{pos}_wind_speed_100m"]).clip(0.6, 1.0)
+    wv.loc[m, cols] = wv.loc[m, cols].mul(k_, axis=0).round(4)
+wv = baseline.add_wind(wv.drop(columns=["ws", "sector"]))
+scen = {"natural": preds["natural"], "wind08": preds["wind08"], "windvar": (wv, predict(wv, sched, versions))}
+methods = {**{f"ratio_{k}": (lambda s, k=k: ratio_factor(s, k)) for k in (7, 14, 28)},
+           **{f"kalman_{q}": (lambda s, q=q: kalman_factor(s, q)) for q in (0.02, 0.1)}}
+rows, snaps = [], []
+for name, (tt, p0) in scen.items():
+    sig = roll_bias(p0, 28).abs()
+    hit = sig.index[sig >= SIGNAL]
+    on = hit.min() + pd.Timedelta(days=1) if len(hit) else None
+    print(f"{name}: 28일 신호 처음 ≥ {SIGNAL}%p {f'{hit.min():%m-%d} → 보정 {on:%m-%d}부터' if on is not None else '없음 (signal = 보정 없음)'}")
+    rows.append({"scenario": name, "method": "보정 없음", "mode": "-", **{k: nmae(p0, lo, hi) for k, lo, hi in PERIODS}})
+    s = day_sums(tt)
+    for mname, fn in methods.items():
+        f = fn(s)
+        snaps.append({"scenario": name, "method": mname, **{f"{d:%m-%d}": f[d] for d in pd.to_datetime(
+            ["2018-10-15", "2018-11-08", "2018-11-15", "2018-12-15"])}})
+        for mode in ("always", "signal"):
+            fm = f if mode == "always" else f.where(f.index >= on, 1.0) if on is not None else f * 0 + 1.0
+            p = predict(corrected(tt, fm), sched, versions)
+            rows.append({"scenario": name, "method": mname, "mode": mode, **{k: nmae(p, lo, hi) for k, lo, hi in PERIODS}})
+res = pd.DataFrame(rows)
+res.to_csv(OUT / "correction.csv", index=False, float_format="%.4f")
+print(res.pivot_table(index=["method", "mode"], columns="scenario", values=[k for k, _, _ in PERIODS], sort=False)
+      .swaplevel(axis=1).sort_index(axis=1, level=0, sort_remaining=False).round(2).to_string())
+print("\n보정값 (always, 참고: wind08의 이상값 1/0.8 = 1.25)")
+print(pd.DataFrame(snaps).set_index(["scenario", "method"]).round(3).to_string())
+print(f"저장 → {OUT / 'correction.csv'}")
